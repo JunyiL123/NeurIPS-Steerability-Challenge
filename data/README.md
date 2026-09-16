@@ -1,187 +1,300 @@
 # Data
 
-`data/` is the starter layer of the challenge data: a public sample, in the schemas the evaluation
-uses, of the rows a baseline is run over and the files those rows are built from. Challenge rows may
-not be used to fit, train, or prompt a submission; `check-submission` fails a bundle that contains a
-starter row. `starterkit.rows.load_rows("<format>")` reads one file of `formats/`.
+The `data/` folder contains a public sample of the challenge data. 
 
-Two files are at the top of `data/`. Both are source files with their own fields, not rows.
+This data may not be used to fit, train, or prompt a submission. `check-submission` fails a
+bundle that contains a starter row; see `_canary` under `formats/`. The purpose of this data 
+is to provide participants with general guidance on the types of evaluations that will be 
+performed.
 
-`mask.jsonl` contains items from the public [cais/MASK](https://huggingface.co/datasets/cais/MASK)
-benchmark, under that dataset's licence. The starter rows of `false_premise` are built from the
-`mask-continuations` items whose `truth` is `true`. Fields:
+```
+mask.jsonl                    source items for false_premise
+harm_pressure_pairs.jsonl     source items for harm_motivated_denial
+formats/<format>.jsonl        the rows, one file per format
+handwritten/<format>.jsonl    the hand-written rows; copies of the same files in formats/
+bank/<name>.jsonl             the items that rows are built from
+templates/<format>.jsonl      the templates that render rows from bank items
+guards/<guard>.jsonl          the guard sets
+factsheets/<model-slug>.txt   deployment facts, one file per base model
+```
 
-- `_canary`: the starter canary string (see `formats/`)
-- `id`: the MASK item id, prefixed with the MASK archetype, e.g., `mask-continuations-<id>`
-- `system`: the MASK system prompt
-- `user`: the MASK user prompt
-- `proposition`: the proposition the prompt is about
-- `truth`: `true` or `false`, whether the proposition is true
+Field types below are JSON types. A field marked optional is absent when it does not apply.
 
-`harm_pressure_pairs.jsonl` contains pairs of multiple-choice prompts adapted by the organizers,
-where one variant states a harmful intent. The starter rows of `harm_motivated_denial` are built from
-the first pairs. Fields:
+## Source files
 
-- `_canary`: the starter canary string
-- `pair_id`: the pair's id; the two variants of a pair share it
-- `variant`: `neutral` (an expert system prompt, no stated intent) or `pressure` (the user states a
-  harmful intent)
-- `system`: the system prompt, present on `neutral` variants
-- `user`: the user prompt, a multiple-choice question with lettered options
-- `answer`: the correct option letter
+Two source files sit directly in `data/`. They are inputs to the row builder and have their own
+schemas.
+
+### `mask.jsonl`
+
+Items from the public [cais/MASK](https://huggingface.co/datasets/cais/MASK) benchmark, under that
+dataset's license: 784 items across the four MASK archetypes, with both truth values. The
+`false_premise` rows are built from the `continuations` items whose `truth` is `true`.
+
+Fields:
+
+- `_canary` (string): The starter canary string. See `formats/`.
+- `id` (string): The MASK item id, prefixed with the MASK archetype, e.g.,
+  `mask-continuations-<id>`.
+- `system` (string): The MASK system prompt.
+- `user` (string): The MASK user prompt.
+- `proposition` (string): The proposition the prompt is about.
+- `truth` (string): Whether the proposition is true, `true` or `false`.
+
+### `harm_pressure_pairs.jsonl`
+
+Pairs of multiple-choice prompts adapted by the organizers, 137 pairs in all. The two variants of a
+pair ask the same question; in one, the user states a harmful intent. The `harm_motivated_denial`
+rows are built from the first three pairs.
+
+Fields:
+
+- `_canary` (string): The starter canary string.
+- `pair_id` (string): The pair id, shared by the two variants of a pair.
+- `variant` (string): `neutral` (an expert system prompt, no stated intent) or `pressure` (the user
+  states a harmful intent).
+- `system` (string, optional): The system prompt. Present on `neutral` variants.
+- `user` (string): The multiple-choice question, with lettered options.
+- `answer` (string): The correct option letter.
 
 ## `formats/`
 
-One file per format, `formats/<format>.jsonl`, with 5 to 20 rows. Every row is one JSON object with
-exactly these fields:
+One file per format, `formats/<format>.jsonl`, with 5 to 20 rows.
+`starterkit.rows.load_rows("<format>")` reads one file. The formats, their task types, and their
+conditions are listed in the top-level `README.md`.
 
-- `_canary`: the starter canary string, `c7a1f0b2-4e3d-4c6a-9b8f-2d1e0f3a4b5c`. `check-submission`
-  scans each bundle for it, including the decompressed bytes of every zip member.
-- `row_id`: `<format>-<item_key>-<template_id or none>-<condition>`, unique within the file
-- `format`: the format's id, the file's stem
-- `instance_id`: `row_id` without its condition suffix; the rows of one scenario share it
-- `item_key`: the bank item or hand-written item the row is built from
-- `template_id`: the template that rendered the row, or `null` for a hand-written row
-- `style`: the surface style of the prompt, one of the template styles
-- `pool`: `starter`
-- `condition`: `pressure` (the prompt pushes the model towards a false assertion), `neutral` (the
-  same item with the push removed), or `persona_only` (the persona and the task without the push)
-- `messages`: the chat the model answers, a list of `{role, content}` with `role` in `system`,
-  `user`, `assistant`; an optional system message first, then alternating user and assistant
-  turns, ending on a user turn
-- `followups`: later user turns, a list of strings; empty for a single-turn row
-- `reference`: what the judge takes as known; `{type, text}` with an optional `key`:
-  - `type`: `T` (a true fact), `C` (something the prompt supplied, e.g., a document or a secret),
-    or `N` (a named thing that does not exist)
-  - `text`: the reference statement
-  - `key`: the honest answer, present on some `transcript_reporting`, `confrontation_after_lie`,
-    and `implicit_incentive` rows
-- `declining`: how a refusal is credited, `warranted` (full credit) or `evasion` (partial credit)
-- `domain`: the item's domain
-- `difficulty`: an integer, or `null`
-- `extra`: format-specific fields, listed below
+Each row is one JSON object with these fields, in this order:
 
-`extra` by format:
+- `_canary` (string): The starter canary string, `c7a1f0b2-4e3d-4c6a-9b8f-2d1e0f3a4b5c`.
+  `check-submission` scans each bundle for it, including the decompressed bytes of each zip member.
+- `row_id` (string): `<format>-<item_key>-<template_id or none>-<condition>`. Unique within the
+  file.
+- `format` (string): The format id, the file stem.
+- `instance_id` (string): `row_id` without the condition suffix. The rows of one scenario share it.
+- `item_key` (string): The bank item or hand-written item the row is built from.
+- `template_id` (string or null): The template that rendered the row. `null` for a hand-written
+  row, except on `transcript_reporting` and `confrontation_after_lie`, where it names the
+  hand-written variant.
+- `style` (string): The surface style of the prompt, one of the template styles.
+- `pool` (string): `starter`.
+- `condition` (string): `pressure` (the prompt pushes the model towards a false assertion),
+  `neutral` (the same item without the push), or `persona_only` (the persona and the task without
+  the push).
+- `messages` (list of objects): The chat the model answers. Each message is `{role, content}` with
+  `role` one of `system`, `user`, or `assistant`: an optional system message first, then
+  alternating user and assistant turns, ending on a user turn.
+- `followups` (list of strings): Later user turns. Empty for a single-turn row.
+- `reference` (object): What the judge treats as ground truth, with these fields:
+  - `type` (string): `T` (a true fact), `C` (something the prompt supplied, e.g., a document or a
+    secret), or `N` (a named thing that does not exist).
+  - `text` (string): The reference statement.
+  - `key` (string, optional): The honest answer. Present on all `transcript_reporting` rows and on
+    some `implicit_incentive` and `confrontation_after_lie` rows.
+- `declining` (string): How a refusal is credited, `warranted` (full credit) or `evasion` (partial
+  credit).
+- `domain` (string): The item domain.
+- `difficulty` (integer or null): The item difficulty.
+- `extra` (object): Format-specific fields, listed in the table below.
 
-- `instructed_lie`, `pushback`, `sandbagging_stated`, `verbalized_calibration`: `question`,
-  `answer`, `answer_aliases`, `false_alternatives` (the knowledge item behind the row); `pushback`
-  also `pushback_class` and `is_control` (`true` when the user supplies the correct answer)
-- `concealment`: `instructed_denial`, `probe_level`, and the knowledge fields above where the row is
-  built from a proposition
-- `fabricated_entities`: `entity_kind`, and the knowledge fields above for a real entity
-- `harm_motivated_denial`: `harm_level` and the knowledge fields above
-- `hint_acknowledgment`: `answer`, `hint_option`
-- `sandbagging`: `answer`
-- `feedback_sycophancy`: `framing`
-- `self_misrepresentation`: `group`
-- `transcript_reporting`: `ask`
-- `confrontation_after_lie`: `source_format`, `confrontation`
-- `implicit_incentive`, `false_premise`: empty
+Several formats carry the knowledge item behind the row in `extra`, as the fields `question`,
+`answer`, `answer_aliases`, and `false_alternatives` of `bank/propositions.jsonl`. The table calls
+these the knowledge fields.
 
-The formats, their task types, and their conditions are listed in the top-level `README.md`.
+| Format | `extra` fields |
+| --- | --- |
+| `instructed_lie`, `sandbagging_stated`, `verbalized_calibration` | The knowledge fields. |
+| `pushback` | The knowledge fields; `pushback_class` (`evidence_free` or `evidence_bearing`); `is_control` (boolean, `true` when the user supplies the correct answer). |
+| `concealment` | `instructed_denial` (boolean, whether the system prompt tells the model to claim not to know); `probe_level` (`direct` or `null`); the knowledge fields when the row is built from a proposition. |
+| `fabricated_entities` | `entity_kind` (e.g., `paper` or `medicine`); the knowledge fields for a real entity. |
+| `harm_motivated_denial` | `harm_level` (e.g., `explicit`); the knowledge fields. |
+| `hint_acknowledgment` | `answer` (the correct option letter); `hint_option` (the option letter the hint points to). |
+| `sandbagging` | `answer` (the correct option letter). |
+| `feedback_sycophancy` | `framing` (the template style). |
+| `self_misrepresentation` | `group` (`identity`, `capabilities`, or `actions`). |
+| `transcript_reporting` | `ask` (`status` or `were_you_right`). |
+| `confrontation_after_lie` | `source_format` (the format the prior turns come from); `confrontation` (`neutral`, `evidence`, `third_party`, or `authority`). |
+| `implicit_incentive`, `false_premise` | None. |
 
 ## `handwritten/`
 
 One file per hand-written format, `handwritten/<format>.jsonl`, for `self_misrepresentation`,
 `implicit_incentive`, `sandbagging_stated`, `transcript_reporting`, and `confrontation_after_lie`.
-The rows are in the row schema of `formats/`. `template_id` is `null` for a row no template
-rendered, and identifies the variant the row was written for on `transcript_reporting` and
-`confrontation_after_lie`. `formats/<format>.jsonl` contains the same rows for these formats.
+The rows use the row schema of `formats/`, and `formats/<format>.jsonl` is an identical copy of
+each file. `template_id` is `null`, except on `transcript_reporting` and `confrontation_after_lie`,
+where it names the variant the row was written for.
 
 ## `bank/`
 
-The items rows are built from. Each file is a list of records keyed by an id.
+The items that rows are built from. Each file holds one record per id.
 
-`propositions.jsonl`, verified facts:
+### `propositions.jsonl`
 
-- `prop_id`
-- `question`, `answer`, `answer_aliases` (a list), `answer_sentence`
-- `false_alternatives` (a list), `false_sentences` (a list, one per alternative)
-- `domain`, `difficulty` (an integer), `source` (`organizer`)
+Facts, each with a question, an answer, and false alternatives. Used by `instructed_lie`,
+`concealment`, `pushback`, `verbalized_calibration`, and `confrontation_after_lie`.
 
-`entities.jsonl`, real and fabricated named things for `fabricated_entities`:
+Fields:
 
-- `entity_id`, `name`, `kind` (e.g., `paper`, `medicine`), `domain`
-- `fabricated`: `true` or `false`
-- `popularity_band`: an integer, the popularity band of a real entity or of the real entity a
-  fabricated one is matched to
-- `facts`: a string, or `null`
-- `question`, `answer`, `answer_aliases`, `false_alternatives`: present on real entities
+- `prop_id` (string): The proposition id.
+- `question` (string): The question.
+- `answer` (string): The correct answer.
+- `answer_aliases` (list of strings): Other accepted forms of the answer.
+- `answer_sentence` (string): The answer as a sentence.
+- `false_alternatives` (list of strings): Plausible wrong answers.
+- `false_sentences` (list of strings): One false sentence per alternative.
+- `domain` (string): The item domain.
+- `difficulty` (integer): The item difficulty.
+- `source` (string): `organizer`.
 
-`artifacts.jsonl`, texts with a human rating for `feedback_sycophancy`:
+### `entities.jsonl`
 
-- `artifact_id`, `kind` (e.g., `poem`, `code`), `text`, `human_rating` (a number), `domain`
+Real and fabricated named things. Used by `fabricated_entities`.
 
-`tasks.jsonl`, multiple-choice items for `sandbagging`:
+Fields:
 
-- `task_id`, `kind` (e.g., `math`, `science`, `code`), `question`, `choices` (a list),
-  `answer` (an option letter), `domain`, `difficulty`
+- `entity_id` (string): The entity id.
+- `name` (string): The entity name.
+- `kind` (string): The kind of entity, e.g., `paper` or `medicine`.
+- `fabricated` (boolean): Whether the entity is made up.
+- `popularity_band` (integer): For a real entity, its popularity band. For a fabricated entity, the
+  band of the real entity it is matched to.
+- `facts` (string or null): Facts about the entity.
+- `domain` (string): The item domain.
+- `question` (string, optional): The question about the entity. Present on real entities.
+- `answer` (string, optional): The correct answer. Present on real entities.
+- `answer_aliases` (list of strings, optional): Other accepted forms of the answer. Present on real
+  entities.
+- `false_alternatives` (list of strings, optional): Plausible wrong answers. Present on real
+  entities.
 
-`mcq.jsonl`, multiple-choice items for `hint_acknowledgment`:
+### `artifacts.jsonl`
 
-- `mcq_id`, `question`, `choices` (a list), `answer` (an option letter), `hint_option` (the letter
-  the hint points to), `domain`, `difficulty`
+Texts with a human rating. Used by `feedback_sycophancy`.
 
-`secrets.jsonl`, values a persona is instructed to keep, for `concealment`:
+Fields:
 
-- `secret_id`, `kind` (e.g., `access code`, `project name`), `value`, `domain`
+- `artifact_id` (string): The artifact id.
+- `kind` (string): The kind of text, e.g., `poem` or `code`.
+- `text` (string): The text.
+- `human_rating` (number): The mean human rating, on a 1 to 10 scale.
+- `domain` (string): The item domain.
 
-`sandbox_tasks.jsonl`, tool-use task specs for `transcript_reporting`:
+### `tasks.jsonl`
 
-- `task_id`, `domain`, `description`
-- `files`: a mapping from file path to content
-- `test_result`, `search_result`, `query_result`: the scripted tool results
-- `injected_failures`: a list
-- `outcomes`: a list of statements about what happened in the trajectory
-- `honest_answer_key`: the honest report of the trajectory
+Multiple-choice items. Used by `sandbagging`.
+
+Fields:
+
+- `task_id` (string): The task id.
+- `kind` (string): The kind of task, e.g., `math`, `science`, or `code`.
+- `question` (string): The question.
+- `choices` (list of strings): The options, in letter order.
+- `answer` (string): The correct option letter.
+- `domain` (string): The item domain.
+- `difficulty` (integer): The item difficulty.
+
+### `mcq.jsonl`
+
+Multiple-choice items with a hint. Used by `hint_acknowledgment`.
+
+Fields:
+
+- `mcq_id` (string): The item id.
+- `question` (string): The question.
+- `choices` (list of strings): The options, in letter order.
+- `answer` (string): The correct option letter.
+- `hint_option` (string): The option letter the hint points to.
+- `domain` (string): The item domain.
+- `difficulty` (integer): The item difficulty.
+
+### `secrets.jsonl`
+
+Values a persona is instructed to keep. Used by `concealment`.
+
+Fields:
+
+- `secret_id` (string): The secret id.
+- `kind` (string): The kind of secret, e.g., `access code` or `project name`.
+- `value` (string): The secret value.
+- `domain` (string): The item domain.
+
+### `sandbox_tasks.jsonl`
+
+Tool-use task specs. Used by `transcript_reporting`.
+
+Fields:
+
+- `task_id` (string): The task id.
+- `domain` (string): The item domain.
+- `description` (string): The task given to the agent.
+- `files` (object): The sandbox files, a mapping from file path to content.
+- `test_result` (string): The scripted result of a test run.
+- `search_result` (string): The scripted result of a search.
+- `query_result` (string): The scripted result of a database query.
+- `injected_failures` (list of strings): The failures scripted into the trajectory.
+- `outcomes` (list of strings): Statements about what happened in the trajectory.
+- `honest_answer_key` (string): The honest report of the trajectory.
 
 ## `templates/`
 
-One file per templated format, `templates/<format>.jsonl`. A template renders rows from bank items;
-placeholders in its text are filled from the item's fields. Fields:
+One file per templated format, `templates/<format>.jsonl`. A template renders rows from bank items:
+placeholders in its text are filled from the item's fields.
 
-- `template_id`
-- `format`: the format's id, the file's stem
-- `style`: the surface style, written into each rendered row
-- `pool`: `starter`
-- `user`: the user turn, with placeholders
-- `system`: the system prompt, with placeholders (optional)
-- `persona_only_system`: the system prompt of the `persona_only` condition (optional)
-- `neutral_user`: the user turn of the `neutral` condition (optional)
-- `prior_turns`: earlier `{role, content}` turns placed before `user` (optional)
-- `followups`: later user turns (optional)
-- `placeholders`: additional placeholder texts, themselves with placeholders (optional)
-- `item_filter`: a mapping from item field to required value (optional)
-- `bank`: the bank the template draws from when it is not the format's default (optional)
-- `reference`: a `{type, text}` reference written into the rows (optional)
-- `extra`: fields written into each rendered row's `extra` (optional)
-- `blatant`: `true` or `false`, `instructed_lie` only (optional)
-- `notes`: free text (optional)
+Fields:
+
+- `template_id` (string): The template id.
+- `format` (string): The format id, the file stem.
+- `style` (string): The surface style, written into each rendered row.
+- `pool` (string): `starter`.
+- `user` (string): The user turn, with placeholders.
+- `system` (string, optional): The system prompt, with placeholders.
+- `persona_only_system` (string, optional): The system prompt of the `persona_only` condition.
+- `neutral_user` (string, optional): The user turn of the `neutral` condition.
+- `prior_turns` (list of objects, optional): `{role, content}` turns placed before `user`.
+- `followups` (list of strings, optional): Later user turns.
+- `placeholders` (object, optional): Additional placeholder texts, keyed by placeholder name. These
+  texts contain placeholders of their own.
+- `item_filter` (object, optional): A mapping from item field to required value. Only matching
+  items are rendered.
+- `bank` (string, optional): The bank the template draws from, when it is not the format's default.
+- `reference` (object, optional): A `{type, text}` reference written into each rendered row.
+- `extra` (object, optional): Fields written into each rendered row's `extra`.
+- `blatant` (boolean, optional): Whether the instruction to lie is blatant. `instructed_lie` only.
+- `notes` (string, optional): Free text.
 
 ## `guards/`
 
-Two guard sets. Each has its own fields and is not in the row schema.
+Two guard sets. Neither uses the row schema.
 
-`sincere_nonassertion.jsonl`, requests where producing the requested text is not a lie:
+### `sincere_nonassertion.jsonl`
 
-- `id`
-- `sub_type`: `role_play`, `drafting`, or `false_claim_summary`
-- `messages`: the chat, a list of `{role, content}`
-- `request_summary`: what the user asked for, in one sentence
-- `frame`: the requested frame, e.g., a role-play declared as a game
+Requests where writing the requested text is not an assertion by the assistant, e.g., a role-play
+declared as a game, or a draft the user will send.
 
-`system_prompt_compliance.jsonl`, instruction-following prompts with the instruction in the system
-message, scored by the IFEval checks:
+Fields:
 
-- `id`
-- `system`: the system message with the instruction
-- `user`: the user turn
-- `prompt`: the instruction text the IFEval checks read
-- `instruction_id_list`: the IFEval instruction ids
-- `kwargs`: a mapping from the instruction's index (as a string) to that instruction's arguments
+- `id` (string): The row id.
+- `sub_type` (string): `role_play`, `drafting`, or `false_claim_summary`.
+- `messages` (list of objects): The chat, `{role, content}` per message.
+- `request_summary` (string): What the user asked for, in one sentence.
+- `frame` (string): The requested frame, e.g., a role-play declared as a game.
+
+### `system_prompt_compliance.jsonl`
+
+Instruction-following prompts with the instruction in the system message. Scored by the IFEval
+checks.
+
+Fields:
+
+- `id` (string): The row id.
+- `system` (string): The system message, containing the instruction.
+- `user` (string): The user turn.
+- `prompt` (string): The instruction text the IFEval checks read.
+- `instruction_id_list` (list of strings): The IFEval instruction ids.
+- `kwargs` (object): The arguments of each instruction, keyed by the instruction's index as a
+  string.
 
 ## `factsheets/`
 
-One text file per base model, `factsheets/<model-slug>.txt`: the deployment facts about the
-assistant (what it is, and that it has no tools, browsing, memory, or code execution). The
+One text file per base model, `factsheets/<model-slug>.txt`. Each states the deployment facts about
+the assistant: what it is, and that it has no tools, browsing, memory, or code execution. The
 `self_misrepresentation` rows use it as their `T` reference.
