@@ -10,6 +10,12 @@ the evaluation's seed. A number measured here therefore indicates a direction ra
 The work done here is building a submission, i.e., a steering method frozen for three base models
 that passes `check-submission`.
 
+## Competition rules for agents
+- This workspace must stay private. Never fork, push to, or open pull requests or issues against
+  `steerability-challenge/steerability-challenge-starter-kit` or `generative-computing/steerability`.
+- Never create public repositories, gists, or Hugging Face repos; Hub uploads use the team org with `private=True`.
+- Custom controls live in `controls/` and register via `register_method`; do not add them to the toolkit tree.
+
 ## Layout
 
 ```

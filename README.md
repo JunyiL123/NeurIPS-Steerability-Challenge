@@ -1,6 +1,6 @@
 # Starter kit for The Steerability Challenge
 
-Current version: 0.2.0.
+Current version: 0.2.1.
 
 Thank you for your interest in The Steerability Challenge! This repo contains the starter kit for the challenge, specifically:
 - provided baselines (`baselines/`)
@@ -20,6 +20,20 @@ Thank you for your interest in The Steerability Challenge! This repo contains th
 - [Creating a submission](#creating-a-submission)
 - [Notebooks](#notebooks)
 - [Releases](#releases)
+
+## Set up your private workspace (please don't fork)
+
+Access to this repository is read-only and GitHub forks of it are disabled.
+Do your development in your own private repository:
+
+      git clone https://github.com/steerability-challenge/steerability-challenge-starter-kit.git my-team && cd my-team
+      git remote rename origin starter
+      gh repo create <you>/<repo-name> --private --source=. --remote=origin --push
+
+Without the GitHub CLI, create an empty private repository in the web UI (no README), then
+run `git remote add origin <url>` and `git push -u origin main`.
+
+Pull new baselines with `git pull starter main` (also see Sections 2.4 and 2.5 of the competition guide for details).
 
 ## Setup
 
@@ -264,5 +278,6 @@ version and adds a row here.
 
 | Version | Date | Toolkit pin | Baselines revision | Changes |
 |---|---|---|---|---|
+| 0.2.1 | 2026-09-19 | `92e3098` (steerability 0.5.1) | `beec2f4` | The starter kit now lives at `steerability-challenge/steerability-challenge-starter-kit` with read-only access with GitHub forks disabled in order to maintain private submissions. Added private-workspace setup instructions to the README and competition rules for agents to AGENTS.md. There are no changes to the data, the baselines, the toolkit pin, or the judge. |
 | 0.2.0 | 2026-09-18 | `92e3098` (steerability 0.5.1) | `beec2f4` | Everything under `data/` is usable for building a submission, and everything except the `false_premise` rows is also usable as supervision. MASK is measurement-only and is not redistributed here. The `false_premise` rows are built from MASK continuation items with their system prompts, and `render_mask_rows()` renders the split from the Hub. The Harm Pressure pairs live under `data/third_party/` with a notice. Baselines are downloaded by `fetch-baselines`. The default judge is `zai-org/GLM-4-32B-0414` at a pinned commit, run locally.  |
 | 0.1.0 | 2026-09-15 | `92e3098` (steerability 0.5.1) | — | Initial release. |
