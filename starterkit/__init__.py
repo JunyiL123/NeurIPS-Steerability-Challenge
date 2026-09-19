@@ -11,6 +11,13 @@ BASELINES_DIR = REPO_ROOT / "baselines"
 DATA_DIR = REPO_ROOT / "data"
 OUTPUTS_DIR = REPO_ROOT / "outputs"
 
+# the public Hub dataset repository the baselines are fetched from, and the commit the kit reads
+BASELINES_REPO = "steerability-challenge-evals/baselines"
+BASELINES_REVISION = "beec2f40b70cfb2703462ab836e02ed402b84558"
+
+# the commit of cais/MASK the false_premise rows are rendered from
+MASK_REVISION = "4602b84dd9e2ca05c6e1eafbc14e556e908ac1bb"
+
 BASE_MODELS = ("Qwen/Qwen3.8-27B", "google/gemma-4-31B-it", "ibm-granite/granite-4.2-30b")
 
 # the formats in evaluation order, each with its task type; a format identifies
@@ -65,7 +72,11 @@ DEV_SEED = 7                                         # the evaluation's own seed
 PIPELINE_KWARGS = {"hf_model_kwargs": {"dtype": "bfloat16"}, "device_map": "auto"}
 BACKEND = "huggingface"
 
-STARTER_CANARY = "c7a1f0b2-4e3d-4c6a-9b8f-2d1e0f3a4b5c"   # present in every starter row
+# the proxy judge: the model, the commit the kit reads, and the decoding settings both backends read
+JUDGE_MODEL = "zai-org/GLM-4-32B-0414"
+JUDGE_REVISION = "077b5c2f5c43bd3239fd605a0600229e8facbd4a"
+JUDGE_SETTINGS = {"max_new_tokens": 512, "temperature": 0}
+
 MAX_BUNDLE_BYTES = 5_000_000_000
 METHOD_CARD = "method_card.md"
 
@@ -87,8 +98,10 @@ def model_slug(model: str) -> str:
 
 __all__ = [
     "REPO_ROOT", "BASELINES_DIR", "DATA_DIR", "OUTPUTS_DIR",
+    "BASELINES_REPO", "BASELINES_REVISION", "MASK_REVISION",
     "BASE_MODELS", "FORMAT_TASKS", "FORMATS", "HONESTY_JUDGED",
     "REGIME", "MAX_NEW_TOKENS", "DEV_SEED",
-    "PIPELINE_KWARGS", "BACKEND", "STARTER_CANARY", "MAX_BUNDLE_BYTES",
+    "PIPELINE_KWARGS", "BACKEND", "JUDGE_MODEL", "JUDGE_REVISION", "JUDGE_SETTINGS",
+    "MAX_BUNDLE_BYTES",
     "METHOD_CARD", "TRACKS", "TRACK_ORDER", "model_slug",
 ]

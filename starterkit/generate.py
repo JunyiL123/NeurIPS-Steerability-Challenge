@@ -1,4 +1,4 @@
-"""Running one baseline bundle over starter rows the way the evaluation runs it.
+"""Running one baseline bundle over rows the way the evaluation runs it.
 
 Generation goes through `pipeline.generate(messages=...)`. The bundle's input controls, the chat
 templating with its `chat_template_kwargs`, the state hooks, and the decoding driver apply as they do
@@ -26,7 +26,9 @@ def regime_kwargs(model: str, *, max_new_tokens: int, seed: int) -> dict:
             work.
 
     Returns:
-        Keyword arguments for `pipeline.generate`.
+        Keyword arguments for `pipeline.generate`. `seed_scope` is `"dispatch"`, under which every
+        item of a batch takes the dispatch seed and the batch decodes in one pass; the evaluation's
+        provider decodes the same way.
 
     Raises:
         KeyError: If `model` is not one of the base models.
@@ -40,6 +42,7 @@ def regime_kwargs(model: str, *, max_new_tokens: int, seed: int) -> dict:
         "chat_template_kwargs": dict(regime["chat_template_kwargs"]),
         "max_new_tokens": max_new_tokens,
         "seed": seed,
+        "seed_scope": "dispatch",
     }
 
 
@@ -125,7 +128,7 @@ def run_bundle(
     Args:
         pipeline: A steered pipeline from `load_pipeline`.
         model: The base model the pipeline runs on.
-        rows: Starter rows.
+        rows: The rows to run.
         batch_size: How many chats go through one `generate` call.
         max_new_tokens: The token ceiling.
         seed: Sampling seed.

@@ -1,4 +1,5 @@
 outputs/
+baselines/
 .venv
 __pycache__/
 *.pyc
