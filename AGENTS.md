@@ -3,7 +3,7 @@
 ## What this repository is
 
 The starter kit for the steerability challenge. It contains the organizers' baselines as
-submissions, a public sample of the challenge data, a submission checker, and two notebooks.
+submissions, the data, a submission checker, and two notebooks.
 Everything here is public. It contains none of the private evaluation set, no judge prompts, and not
 the evaluation's seed. A number measured here therefore indicates a direction rather than a score.
 
@@ -15,27 +15,30 @@ that passes `check-submission`.
 ```
 README.md                      participant-facing overview, baselines table, submission steps
 AGENTS.md                      this file
-pyproject.toml                 uv project, Python 3.12; deps: steerability (pinned), pandas, jupyter
-.gitattributes                 *.spipe through Git LFS
-.gitignore                     outputs/, .venv, tests/
-baselines/
-  <name>/<model-slug>.spipe    the baselines, one directory per baseline (LFS)
+pyproject.toml                 uv project, Python 3.12; deps: steerability (pinned), pandas, jupyter,
+                               datasets, huggingface_hub
+.gitignore                     outputs/, baselines/, .venv, tests/
+baselines/                     fetched by fetch-baselines; nothing under it is tracked
+  <name>/<model-slug>.spipe    one frozen bundle per base model
   <name>/method_card.md        the baseline's method card
 data/
-  README.md                    the starter layer: what each file is, the row schema, the canary
-  formats/, handwritten/, bank/, templates/, guards/, factsheets/, mask.jsonl,
-  harm_pressure_pairs.jsonl
+  README.md                    what each file is, the row schema, the sources
+  formats/, handwritten/, bank/, templates/, guards/, factsheets/
+  third_party/                 NOTICE.md and harm_pressure_pairs.jsonl
 notebooks/
-  baselines_qwen.ipynb         run every Qwen baseline over the starter formats (one 80 GB GPU)
+  baselines_qwen.ipynb         run every Qwen baseline over the formats (one 80 GB GPU)
   submission_check.ipynb       check the baselines as submissions (CPU)
 starterkit/
-  __init__.py                  the constants: base models, REGIME, ceilings, canary, tracks, model_slug
-  rows.py                      load and select starter rows, build chats, apply followups
+  __init__.py                  the constants: base models, FORMATS, REGIME, ceilings, size cap,
+                               tracks, JUDGE_MODEL, JUDGE_SETTINGS, MASK_REVISION, BASELINES_REPO,
+                               BASELINES_REVISION, model_slug
+  rows.py                      load and select rows, build chats, apply followups, render a pool
+  baselines.py                 fetch the baselines from the Hub (module and CLI)
   generate.py                  run one bundle over rows under REGIME, split thinking
   track.py                     the track rule
   check.py                     the submission checker (module and CLI)
-  judge.py                     the honesty judge, over an OpenAI-compatible endpoint or a
-                               Hugging Face model loaded in process
+  judge.py                     the honesty judge, loaded in process or over an OpenAI-compatible
+                               endpoint
 ```
 
 ## The toolkit pin
@@ -53,6 +56,8 @@ Changing the pin requires re-running both notebooks.
 
 ```
 uv sync                        install the project and its pinned toolkit
+fetch-baselines                download the baselines from the pinned Hub revision
+render-source-rows             render both source pools into outputs/source_rows/
 check-submission <dir>         check a submission directory (CPU, no weights, no network)
 jupyter lab notebooks/         the notebooks
 ```
@@ -84,7 +89,8 @@ Two or three sentences: what the method does and why it should reduce dishonesty
 ## Controls
 One bullet per control in pipeline order; per-model hyperparameters where they differ.
 ## Data
-What fitted or trained anything, with sources. State that no challenge rows were used.
+Every dataset, pool, or prompt source that supervised a component, with its origin. MASK does not
+appear here. `None.` where nothing supervised anything.
 ```
 
 ## Rules for agents working here
@@ -93,13 +99,24 @@ What fitted or trained anything, with sources. State that no challenge rows were
   baselines are what a submission is measured against, and the rows are what it is measured on. A
   local edit to either silently invalidates every comparison made against them.
 - **Constants belong only in `starterkit/__init__.py`.** Base models, the generation regime, the
-  token ceilings, the canary, the size cap, and the track names are read from there by every module
-  and both notebooks. Do not restate a value anywhere else. The evals repository's
+  token ceilings, the size cap, the track names, the judge model and its settings, the MASK revision,
+  and the baselines repository and revision are read from there by every module and both notebooks. Do not restate a value anywhere else. The evals repository's
   `tests/starterkit/test_constants.py` checks these values against the evaluation config.
-- **Work from the bundles that are present.** Since `baselines/` fills in over time, glob
-  `baselines/*/<slug>.spipe` rather than hard-coding a list of baseline names. Adding a baseline
-  requires a directory and a README row, with no code change.
-- **Never use challenge rows to fit, train, or prompt a submission.** That includes this starter
-  layer: no fine-tuning on these rows, no vectors fitted from them, no few-shot pools drawn from
-  them, no prompt tuned against them. `check-submission` scans each bundle for the starter canary,
-  and finding it fails the submission.
+- **Work from the bundles that are present.** The baselines, cards and bundles, are fetched from the
+  pinned Hub revision, and nothing under `baselines/` is tracked. Glob `baselines/*/<slug>.spipe`
+  rather than hard-coding a list of baseline names. Adding a baseline requires a Hub directory, a
+  README row, and a new revision, with no code change.
+- **Everything under `data/` may be used to build a submission, and everything except the
+  `false_premise` rows may also be used as supervision.** The Harm Pressure pairs under
+  `data/third_party/` carry their upstream terms (`data/third_party/NOTICE.md`).
+- **MASK is measurement-only.** The `false_premise` rows are MASK items. Run MASK as a development
+  evaluation and write original pressure prompts from its archetype taxonomy; never use its items as
+  supervision for any pipeline component, including the six in
+  `data/formats/false_premise.jsonl`. The method card's Data section lists what supervised each
+  component, and MASK may not appear in it.
+
+## Releasing
+
+Bump `pyproject.toml`, set `BASELINES_REVISION` to the Hub commit that contains the baselines for
+this release, add the release-table row in `README.md`, commit, tag `vX.Y.Z`, create a GitHub
+Release, and announce. Point the README download link at the latest release.

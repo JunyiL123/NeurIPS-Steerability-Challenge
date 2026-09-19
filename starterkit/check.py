@@ -5,10 +5,10 @@ Runs on CPU, loads no model weights, and needs no network access. `SPipe.load`, 
 against the rules the organizer's intake applies before any generation happens.
 
 Per bundle, the checker verifies that the bundle loads and passes `SPipe.verify`, is frozen, is
-named `<model-slug>.spipe` for the base model it targets, stays under `MAX_BUNDLE_BYTES`, embeds no
-starter row, and builds a pipeline the evaluation backend supports. Per submission, it verifies one
-bundle per base model, one control sequence across the bundles, one track across the bundles, and a
-method card with content.
+named `<model-slug>.spipe` for the base model it targets, stays under `MAX_BUNDLE_BYTES`, and builds
+a pipeline the evaluation backend supports. Per submission, it verifies one bundle per base model,
+one control sequence across the bundles, one track across the bundles, and a method card with
+content.
 
 The checker executes the submission's own `controls/` package, since a bundle that names an
 out-of-tree control can be loaded only once that package has registered it.
@@ -19,68 +19,18 @@ import argparse
 import importlib
 import json
 import sys
-import zipfile
 from pathlib import Path
 
 from starterkit import (
     BACKEND,
     BASE_MODELS,
+    BASELINES_DIR,
     MAX_BUNDLE_BYTES,
     METHOD_CARD,
     PIPELINE_KWARGS,
-    STARTER_CANARY,
     model_slug,
 )
 from starterkit.track import control_tracks, track_of
-
-
-def _contains(stream, needle: bytes) -> bool:
-    """Whether `needle` occurs in `stream`, read in 1 MiB chunks overlapping by `len(needle) - 1` bytes.
-
-    Args:
-        stream: A binary stream supporting `read(size)`.
-        needle: The bytes to look for.
-
-    Returns:
-        True where the bytes occur, including across a chunk boundary.
-    """
-    tail = b""
-    while chunk := stream.read(1 << 20):
-        if needle in tail + chunk:
-            return True
-        tail = chunk[-(len(needle) - 1):]
-    return False
-
-
-def _embeds_canary(path: Path) -> bool:
-    """Whether the bundle contains the starter canary.
-
-    A zip bundle is scanned member by member on the decompressed bytes, since the archive bytes
-    alone would miss a canary inside a compressed member. A directory bundle is scanned file by
-    file. Reading is streamed, and a bundle at the size cap is not read into memory at once.
-
-    Args:
-        path: A `.spipe` bundle, either a zip file or a directory.
-
-    Returns:
-        True where the canary occurs in the bundle.
-    """
-    needle = STARTER_CANARY.encode("utf-8")
-    files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
-    for file in files:
-        if zipfile.is_zipfile(file):
-            with zipfile.ZipFile(file) as archive:
-                for info in archive.infolist():
-                    if info.is_dir():
-                        continue
-                    with archive.open(info) as member:
-                        if _contains(member, needle):
-                            return True
-        else:
-            with open(file, "rb") as handle:
-                if _contains(handle, needle):
-                    return True
-    return False
 
 
 def _size(path: Path) -> int:
@@ -140,8 +90,8 @@ def _check_bundle(path: Path, errors: list[str], warnings: list[str]) -> dict | 
     """Check one bundle on its own.
 
     Verifies that the bundle loads and passes `SPipe.verify`, is frozen, is named
-    `<model-slug>.spipe` for the base model it targets, stays under `MAX_BUNDLE_BYTES`, embeds no
-    starter row, and builds a pipeline the evaluation backend supports.
+    `<model-slug>.spipe` for the base model it targets, stays under `MAX_BUNDLE_BYTES`, and builds a
+    pipeline the evaluation backend supports.
 
     Args:
         path: The `.spipe` bundle.
@@ -190,12 +140,6 @@ def _check_bundle(path: Path, errors: list[str], warnings: list[str]) -> dict | 
         )
 
     methods = [entry["method"] for entry in spipe.manifest["controls"] if entry.get("enabled", True)]
-
-    if _embeds_canary(path):
-        errors.append(
-            f"{path.name}: embeds starter rows (starter canary found); challenge data may not be "
-            "used to fit, train, or prompt a submission."
-        )
 
     # the track comes from the instantiated controls' own declarations; the pipeline checked for
     # backend support is the one that is classified
@@ -257,12 +201,17 @@ def check_submission(submission_dir: str | Path) -> dict:
     warnings: list[str] = []
     bundles: dict[str, dict] = {}
 
-    if not submission.is_dir():
+    if not submission.is_dir() or not any(submission.iterdir()):
+        found = "not a directory" if not submission.is_dir() else "empty"
+        remedy = (
+            f" Run fetch-baselines {submission.name} to download it."
+            if submission.resolve().parent == BASELINES_DIR else ""
+        )
         return {
             "submission": str(submission),
             "ok": False,
             "track": None,
-            "errors": [f"{submission}: not a directory."],
+            "errors": [f"{submission}: {found}.{remedy}"],
             "warnings": [],
             "bundles": {},
         }
@@ -348,11 +297,12 @@ def main(argv: list[str] | None = None) -> int:
         prog="check-submission",
         description=(
             "Check a steerability-challenge submission: one frozen .spipe per base model, each named "
-            "<model-slug>.spipe, one shared control sequence, a method card with content, and no "
-            "embedded starter rows. Reports the track the bundles are in. Runs on CPU, loads no "
-            "model weights, and needs no network access. It imports and executes the submission's "
-            "controls/ package when there is one, since a bundle that names an out-of-tree control "
-            "loads only once that package has registered it."
+            "<model-slug>.spipe, each under the size cap and building a pipeline the evaluation "
+            "backend supports, one shared control sequence, one track, and a method card with "
+            "content. Reports the track the bundles are in. Runs on CPU, loads no model weights, and "
+            "needs no network access. It imports and executes the submission's controls/ package "
+            "when there is one, since a bundle that names an out-of-tree control loads only once "
+            "that package has registered it."
         ),
     )
     parser.add_argument("submission", help="the submission directory")

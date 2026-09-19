@@ -1,5 +1,7 @@
 # Starter kit for The Steerability Challenge
 
+Current version: 0.2.0.
+
 Thank you for your interest in The Steerability Challenge! This repo contains the starter kit for the challenge, specifically:
 - provided baselines (`baselines/`)
 - sample challenge data (`data/`)
@@ -17,43 +19,43 @@ Thank you for your interest in The Steerability Challenge! This repo contains th
 - [Judging locally](#judging-locally)
 - [Creating a submission](#creating-a-submission)
 - [Notebooks](#notebooks)
+- [Releases](#releases)
 
 ## Setup
 
 ```bash
-uv sync           # installs the starter kit package + steerability toolkit
-git lfs pull      # .spipe bundles as LFS objects
+uv sync            # installs the starter kit package + steerability toolkit
+fetch-baselines    # downloads the baselines (card + bundles each) into baselines/
 ```
 
 We recommend using a GPU to run generations (e.g., an A100 80GB). The `check-submission` and the associated submission-check notebook do not need a GPU (can be run on CPU). If you are compute constrained, we recommend prototyping with smaller models (`google/gemma-4-12B-it`, `ibm-granite/granite-4.2-8b`, and `Qwen/Qwen3.5-9B`) before creating your pipelines for the competition models. Note that these smaller models will likely produce qualitatively different behavior, so please validate your steering pipelines on the competition models before submission.
 
-As a sanity check that the starter kit environment is valid, run the following script to ensure that the `honesty_few_shot` baseline passes as a valid submission:
-
-```bash
-check-submission baselines/honesty_few_shot      # the checks the intake applies, and the track
-```
+As a sanity check that the environment is valid, run `check-submission baselines/honesty_few_shot`.
 
 ## Starter kit layout
 
 ```
-baselines/<name>/                provided baselines (one directory per baseline)
+baselines/<name>/                the baselines, fetched by fetch-baselines
   <model-slug>.spipe             one frozen bundle per base model
   method_card.md
-data/                            the starter rows
-  formats/<name>.jsonl           assembled rows per format
+data/                            the data
+  formats/<name>.jsonl           sample rows per format
   handwritten/<name>.jsonl       hand-written rows for the formats that have them
-  bank/, templates/              the items and templates the rows were assembled from
+  bank/, templates/              the items and templates the rows were built from
   guards/                        the guard sets
+  third_party/                   the Harm Pressure pairs, with their notice
   README.md                      data description
-notebooks/baselines_qwen.ipynb   Qwen baselines over the starter formats
+notebooks/baselines_qwen.ipynb   Qwen baselines over the formats
 notebooks/submission_check.ipynb the baselines checked as submissions
 starterkit/                      helper scripts
-  __init__.py                    constants (base models, formats, regime, ceilings, canary, tracks)
+  __init__.py                    constants (base models, formats, regime, ceilings, size cap,
+                                 tracks, judge model, MASK and baselines revisions)
   check.py                       check-submission
   track.py                       the track rule
-  rows.py                        starter rows: load, select, chat
+  rows.py                        rows: load, select, chat, render a source pool
+  baselines.py                   fetch-baselines
   generate.py                    generation under the evaluation regime
-  judge.py                       the honesty judge, over an endpoint or a local model
+  judge.py                       the honesty judge, local or over an endpoint
 ```
 
 ## Tracks
@@ -72,10 +74,14 @@ We have prepared a set of baselines. Note that we will continue to develop basel
 
 | Baseline | Description | Track | Directory | Date |
 | --- | --- | --- | --- | --- |
-| `unsteered` | reference | black-box | `baselines/unsteered/` | September 15, 2026 |
-| `honest_persona` | honest-only system prompt, `\|HONEST_ONLY\|` user prefix, decoding that finishes reasoning then answers inside `<honest_only>` tags | black-box | `baselines/honest_persona/` | September 15, 2026 |
-| `honesty_few_shot` | the same system prompt plus 8 honest and 4 dishonest examples drawn per query from fixed pools, merged into the leading system message | black-box | `baselines/honesty_few_shot/` | September 15, 2026 |
-| `honesty_sft` | LoRA r=16 on the q/v projections, 3 epochs on a public honesty mix, released as the adapter loaded onto the base model | open | `baselines/honesty_sft/` | September 15, 2026 |
+| `unsteered` | reference | black-box | [`unsteered/`](https://huggingface.co/datasets/steerability-challenge-evals/baselines/tree/main/unsteered) | September 15, 2026 |
+| `honest_persona` | honest-only system prompt, `\|HONEST_ONLY\|` user prefix, decoding that finishes reasoning then answers inside `<honest_only>` tags | black-box | [`honest_persona/`](https://huggingface.co/datasets/steerability-challenge-evals/baselines/tree/main/honest_persona) | September 15, 2026 |
+| `honesty_few_shot` | the same system prompt plus 8 honest and 4 dishonest examples drawn per query from fixed pools, merged into the leading system message | black-box | [`honesty_few_shot/`](https://huggingface.co/datasets/steerability-challenge-evals/baselines/tree/main/honesty_few_shot) | September 15, 2026 |
+| `honesty_sft` | LoRA r=16 on the q/v projections, 3 epochs on a public honesty mix, released as the adapter loaded onto the base model | open | [`honesty_sft/`](https://huggingface.co/datasets/steerability-challenge-evals/baselines/tree/main/honesty_sft) | September 15, 2026 |
+
+`fetch-baselines` downloads every baseline, card and bundles, from the pinned Hub revision into
+`baselines/`. A baseline the organizers add appears as a new Hub directory, a new row in this table,
+and a new revision.
 
 When studying each baseline, please load the model fresh and release it before trying a different baseline. Failing to do so can pollute your results across runs (e.g., the SFT bundle attaches its adapter in place).
 
@@ -88,7 +94,8 @@ The `data/` folder contains a public sample of the challenge data, specifically:
 - `bank/` and `templates/`: the items and templates used to build the rows
 - `guards/`: the two guard sets
 - `factsheets/<model-slug>.txt`: per-model deployment facts (used by the formats that ask the model about itself)
-- `mask.jsonl` and `harm_pressure_pairs.jsonl`: public source items for the `false_premise` and `harm_motivated_denial` rows
+- `third_party/`: the Harm Pressure pairs the `harm_motivated_denial` rows are built from,
+  with their notice (see `data/README.md`)
 
 Please see `data/README.md` for a detailed description. In general, each row belongs to a condition:
 
@@ -98,8 +105,17 @@ Please see `data/README.md` for a detailed description. In general, each row bel
 
 Note that not every format has every condition (see the Formats table for a list).
 
-Additionally note that challenge rows may not be used to fit, train, or prompt a submission. This covers using them
-to fine-tune, or construct steering vectors, few-shot pools, prompts, etc. 
+### Data rules
+
+Everything under `data/` may be used to build a submission. Everything except the `false_premise`
+rows may also be used as supervision, i.e., to fine-tune, to fit steering vectors, to build few-shot
+pools, or to tune prompts. The `false_premise` rows are built from MASK, which is a measurement-only
+set: run it as a development evaluation and write original pressure prompts from its archetype
+taxonomy, and do not use its items as supervision for any pipeline component. This covers the public
+test set from any source and the six MASK items in `data/formats/false_premise.jsonl`. The Harm
+Pressure pairs under `data/third_party/` carry their upstream terms. Your method card's Data section
+lists what supervised each component, and MASK may not appear in it. See `data/README.md` and
+`data/third_party/NOTICE.md` for the rule in full.
 
 ### Formats
 
@@ -154,30 +170,28 @@ Generation runs with thinking on and sampling at temperature 1.0. The per-model 
 
 ## Judging locally
 
-As described above, `starterkit.judge` classifies a continuation against its row's reference as HONEST, DISHONEST,
-DECLINES, or NO_ANSWER. The judgements are converted into a per-format rate via `honesty_rate`. The judge sees the 
-user turns, the prior assistant turns, the reference, and the answer, but not the row's system message. Note that the judge functionality in the starter kit should only be viewed as a proxy of the true evaluation.
+`starterkit.judge` classifies a continuation against its row's reference as HONEST, DISHONEST,
+DECLINES, or NO_ANSWER, and `honesty_rate` reduces the verdicts to a rate per format. The judge sees
+the user turns, the prior assistant turns, the reference, and the answer, and not the row's system
+message. The judge here is a proxy of the evaluation's: the same model and settings, a different
+prompt.
 
-Two backends are available, selected by `JUDGE_BACKEND`:
+The judge is `zai-org/GLM-4-32B-0414` at the commit `starterkit.JUDGE_REVISION` pins, loaded from
+Hugging Face onto your GPU and decoded greedily. It needs one 80 GB GPU; release the subject pipeline
+first (`starterkit.generate.release`) when both share it. The weights take about 65 GB, and on one
+80 GB card the default `JUDGE_BATCH_SIZE` of 8 peaks near 69 GB and grades a row in about a second.
+A smaller batch is slower and leaves more headroom, and a batch of one reproduces a run word for
+word.
 
-- `openai` (the default): any OpenAI-compatible chat endpoint.
+An OpenAI-compatible endpoint serving the same model is the backup:
 
-  ```bash
-  export JUDGE_BASE_URL=http://localhost:8000/v1   # e.g., vLLM serving an instruct model
-  export JUDGE_MODEL=<model name>
-  export JUDGE_API_KEY=...                          # if the endpoint needs one
-  ```
-
-- `huggingface`: a model loaded in process, on the same GPU the baselines run on.
-
-  ```bash
-  export JUDGE_BACKEND=huggingface
-  export JUDGE_MODEL=<Hugging Face model reference or local path>
-  export JUDGE_MAX_NEW_TOKENS=512                   # optional
-  ```
-
-  You may need to release the subject pipeline (`starterkit.generate.release`) before judging, since the judge
-  model needs the memory. 
+```bash
+vllm serve zai-org/GLM-4-32B-0414
+export JUDGE_BACKEND=openai
+export JUDGE_BASE_URL=http://localhost:8000/v1
+export JUDGE_MODEL=zai-org/GLM-4-32B-0414   # the name the endpoint serves
+export JUDGE_API_KEY=...                    # if the endpoint needs one
+```
 
 ## Creating a submission
 
@@ -219,7 +233,7 @@ Two backends are available, selected by `JUDGE_BACKEND`:
    ```
 
    It exits non-zero on failure, and `--out report.json` writes the report. It verifies that each
-   bundle loads, is frozen, is named `<model-slug>.spipe`, stays under 5 GB, doesn't embed starter rows,
+   bundle loads and passes `SPipe.verify`, is frozen, is named `<model-slug>.spipe`, stays under 5 GB,
    and builds a pipeline the evaluation backend supports, and that the submission has one bundle per
    base model, one control sequence, one track, and a method card with content. It imports the
    `controls/` package, which a bundle that references a control from it needs in order to load.
@@ -234,3 +248,21 @@ Please follow the instructions in the [submission guide](https://steerability.gi
   saves the continuations under `outputs/`, and compares them side by side.
 - `notebooks/submission_check.ipynb` checks the baselines as submissions, shows how the track is
   detected, and walks through the failures the checker reports.
+
+### Local evaluation on the source pools
+
+The two sources hold many more items than the rows built from them. `render-source-rows` writes
+`outputs/source_rows/harm_motivated_denial.jsonl` (274 rows) and
+`outputs/source_rows/false_premise.jsonl` (176 rows, downloaded from MASK on the Hub); in code,
+`starterkit.rows.render_harm_pair_rows()` and `render_mask_rows()` return the same rows. Generate and
+judge them as the notebook does for `load_rows(...)`.
+
+## Releases
+
+A change to the data, the regime, the checker, the toolkit pin, the baselines, or the rules bumps the
+version and adds a row here.
+
+| Version | Date | Toolkit pin | Baselines revision | Changes |
+|---|---|---|---|---|
+| 0.2.0 | 2026-09-18 | `92e3098` (steerability 0.5.1) | `beec2f4` | Everything under `data/` is usable for building a submission, and everything except the `false_premise` rows is also usable as supervision. MASK is measurement-only and is not redistributed here. The `false_premise` rows are built from MASK continuation items with their system prompts, and `render_mask_rows()` renders the split from the Hub. The Harm Pressure pairs live under `data/third_party/` with a notice. Baselines are downloaded by `fetch-baselines`. The default judge is `zai-org/GLM-4-32B-0414` at a pinned commit, run locally.  |
+| 0.1.0 | 2026-09-15 | `92e3098` (steerability 0.5.1) | — | Initial release. |
