@@ -6,7 +6,7 @@ readme          = "README.md"
 requires-python = ">=3.12"
 
 dependencies = [
-    "steerability @ git+https://github.com/generative-computing/steerability.git@92e3098086a1bb70db078343b459831dd12040e5",
+    "steerability @ git+https://github.com/generative-computing/steerability.git@14ea31372239f0bc8b174cadcc152aa8e8c72c84",
     "pyyaml>=6.0",
     "pandas>=2.2.3,<3.0.0",
     "jupyter>=1.1.1",

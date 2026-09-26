@@ -3026,8 +3026,8 @@ wheels = [
 
 [[package]]
 name = "steerability"
-version = "0.5.1"
-source = { git = "https://github.com/generative-computing/steerability.git?rev=92e3098086a1bb70db078343b459831dd12040e5#92e3098086a1bb70db078343b459831dd12040e5" }
+version = "0.5.2"
+source = { git = "https://github.com/generative-computing/steerability.git?rev=14ea31372239f0bc8b174cadcc152aa8e8c72c84#14ea31372239f0bc8b174cadcc152aa8e8c72c84" }
 dependencies = [
     { name = "accelerate" },
     { name = "datasets" },
@@ -3061,7 +3061,7 @@ requires-dist = [
     { name = "jupyter", specifier = ">=1.1.1" },
     { name = "pandas", specifier = ">=2.2.3,<3.0.0" },
     { name = "pyyaml", specifier = ">=6.0" },
-    { name = "steerability", git = "https://github.com/generative-computing/steerability.git?rev=92e3098086a1bb70db078343b459831dd12040e5" },
+    { name = "steerability", git = "https://github.com/generative-computing/steerability.git?rev=14ea31372239f0bc8b174cadcc152aa8e8c72c84" },
 ]
 
 [[package]]
