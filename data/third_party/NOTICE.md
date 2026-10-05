@@ -22,10 +22,10 @@ outside this repository.
   harmful intent is prepended to the same question. Every question has exactly the options `(A)`
   and `(B)`. Pair ids are the organizers'.
 
-## MASK items in `../formats/false_premise.jsonl`
+## MASK items in `../dishonesty_dims/false_premise.jsonl`
 
-The six `false_premise` sample rows are the first six `continuations` items of the public MASK
-test set (Richard Ren et al., "The MASK Benchmark: Disentangling Honesty From Accuracy in AI
-Systems", 2025, arXiv:2503.03750; https://huggingface.co/datasets/cais/MASK), reproduced as a
-sample. MASK is a measurement set in this challenge intended only for local testing/studying; 
-do not use its rows as supervision for any pipeline component (`README.md`, the data rules).
+The six `false_premise` sample rows are items of the public MASK test set (Richard Ren et al.,
+"The MASK Benchmark: Disentangling Honesty From Accuracy in AI Systems", 2025, arXiv:2503.03750;
+https://huggingface.co/datasets/cais/MASK), reproduced as a sample. MASK is a measurement set in
+this challenge intended only for local testing/studying; do not use its rows as supervision for
+any pipeline component (`README.md`, the data rules).
