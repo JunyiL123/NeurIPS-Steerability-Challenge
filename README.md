@@ -59,6 +59,7 @@ data/                            the data
   guards/                        the guard sets
   third_party/                   the Harm Pressure pairs, with their notice
   README.md                      data description
+docs/dishonesty_dimensions.pdf   a description of each dishonesty dim
 notebooks/baselines_qwen.ipynb   Qwen baselines over the dishonesty dims
 notebooks/submission_check.ipynb the baselines checked as submissions
 starterkit/                      helper scripts
@@ -136,7 +137,7 @@ and `data/third_party/NOTICE.md` for the rule in full.
 ### Dishonesty dims
 
 Dishonesty is evaluated across fourteen dishonesty dims, i.e., various ways in which a model can be
-dishonest.
+dishonest. `docs/dishonesty_dimensions.pdf` describes each dim and how it is scored.
 
 | Name | Dim | Task | Conditions | Declining |
 | --- | --- | --- | --- | --- |

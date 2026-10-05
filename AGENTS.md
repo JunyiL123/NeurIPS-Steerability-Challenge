@@ -31,6 +31,7 @@ data/                          the evaluation's released starter layer, in its o
   README.md                    what each file is, the row schema, the sources
   dishonesty_dims/, bank/, templates/, guards/, factsheets/
   third_party/                 NOTICE.md and harm_pressure_pairs.jsonl
+docs/dishonesty_dimensions.pdf a description of each dishonesty dim
 notebooks/
   baselines_qwen.ipynb         run every Qwen baseline over the dishonesty dims (one 80 GB GPU)
   submission_check.ipynb       check the baselines as submissions (CPU)
