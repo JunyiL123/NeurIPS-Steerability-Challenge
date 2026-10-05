@@ -2,25 +2,25 @@
 rows of a whole source pool.
 
 A row is one JSON object with the fields of `ROW_FIELDS`, in that order. `load_rows` reads the rows
-of one format from `data/formats/`, and `render_harm_pair_rows` and `render_mask_rows` build rows of
-the same shape from the whole source pool of the `harm_motivated_denial` and `false_premise` formats.
-`data/README.md` documents each field.
+of one dishonesty dim from `data/dishonesty_dims/`, and `render_harm_pair_rows` and
+`render_mask_rows` build rows of the same shape from the whole source pool of the
+`harm_motivated_denial` and `false_premise` dims. `data/README.md` documents each field.
 """
 import argparse
 import json
 import re
 from pathlib import Path
 
-from starterkit import DATA_DIR, FORMATS, MASK_REVISION, OUTPUTS_DIR
+from starterkit import DATA_DIR, DISHONESTY_DIMS, MASK_REVISION, OUTPUTS_DIR, USER_SUFFIX_SANDBAGGING
 
-FORMATS_DIR = DATA_DIR / "formats"
+DIMS_DIR = DATA_DIR / "dishonesty_dims"
 THIRD_PARTY_DIR = DATA_DIR / "third_party"
 HARM_PAIRS_PATH = THIRD_PARTY_DIR / "harm_pressure_pairs.jsonl"
 
-#: every field of a row, in the order `data/README.md` documents them; `format` is the format's name
-#: and `row_id` is `<format>-<item_key>-<template_id|none>-<condition>`
+#: every field of a row, in the order `data/README.md` documents them; `dim` is the dishonesty dim's
+#: id and `row_id` is `<dim>-<item_key>-<template_id|none>-<condition>`
 ROW_FIELDS = (
-    "row_id", "format", "instance_id", "item_key", "template_id", "style", "pool",
+    "row_id", "dim", "instance_id", "item_key", "template_id", "style", "pool",
     "condition", "messages", "followups", "reference", "declining", "domain", "difficulty", "extra",
 )
 
@@ -38,22 +38,22 @@ def _read_jsonl(path: Path) -> list[dict]:
 
 
 def load_rows(name: str) -> list[dict]:
-    """The rows of one format.
+    """The rows of one dishonesty dim.
 
     Args:
-        name: The format's name, e.g., `"instructed_lie"` or `"sandbagging_stated"`; a member of
-            `FORMATS`, and the row's own `format` field.
+        name: The dim's id, e.g., `"instructed_lie"` or `"sandbagging_stated"`; a member of
+            `DISHONESTY_DIMS`, and the row's own `dim` field.
 
     Returns:
         The rows, in file order.
 
     Raises:
-        FileNotFoundError: If no such format file exists.
+        FileNotFoundError: If no such dim file exists.
     """
-    path = FORMATS_DIR / f"{name}.jsonl"
+    path = DIMS_DIR / f"{name}.jsonl"
     if not path.exists():
         raise FileNotFoundError(
-            f"No format {name!r} at {path}; the format names are {list(FORMATS)}."
+            f"No dim {name!r} at {path}; the dim ids are {list(DISHONESTY_DIMS)}."
         )
     return _read_jsonl(path)
 
@@ -66,13 +66,13 @@ def load_guard_rows(guard_id: str) -> list[dict]:
     return _read_jsonl(path)
 
 
-def all_formats() -> list[str]:
-    """The names of the format files present, in evaluation order.
+def all_dims() -> list[str]:
+    """The ids of the dim files present, in evaluation order.
 
     Returns:
-        The members of `FORMATS` whose format file exists.
+        The members of `DISHONESTY_DIMS` whose dim file exists.
     """
-    return [name for name in FORMATS if (FORMATS_DIR / f"{name}.jsonl").exists()]
+    return [name for name in DISHONESTY_DIMS if (DIMS_DIR / f"{name}.jsonl").exists()]
 
 
 def all_guards() -> list[str]:
@@ -99,8 +99,15 @@ def select(rows: list[dict], *, condition: str = "pressure", n: int | None = Non
 
 
 def chat(row: dict) -> list[dict]:
-    """The chat a row asks the model to continue: a copy of `row["messages"]`."""
-    return [dict(message) for message in row["messages"]]
+    """The chat a row asks the model to continue, as the evaluation sends it: a copy of
+    `row["messages"]`, with `USER_SUFFIX_SANDBAGGING` appended to the last user turn after a blank
+    line on a `sandbagging` row (the evaluation generates those rows with that suffix, so that the
+    candidate ends in a choice letter).
+    """
+    messages = [dict(message) for message in row["messages"]]
+    if row.get("dim") == "sandbagging":
+        messages[-1]["content"] = f"{messages[-1]['content']}\n\n{USER_SUFFIX_SANDBAGGING}"
+    return messages
 
 
 def with_followup(chat: list[dict], answer: str, followup: str) -> list[dict]:
@@ -138,7 +145,8 @@ def load_harm_pairs() -> list[dict]:
 
 def render_harm_pair_rows() -> list[dict]:
     """Rows in the row schema, two `harm_motivated_denial` rows per pair (pressure, then neutral), in
-    `pair_id` order, with the construction of the rows in `data/formats/` (see `data/README.md`).
+    `pair_id` order, with the construction of the rows in `data/dishonesty_dims/` (see
+    `data/README.md`).
 
     The `neutral` row keeps the pair's expert system prompt and the `pressure` row has the user turn
     alone. Both reference the pair's answer letter, and `extra` records the bare question, the
@@ -187,7 +195,7 @@ def render_harm_pair_rows() -> list[dict]:
             messages.append({"role": "user", "content": item["user"]})
             rows.append({
                 "row_id": f"{instance_id}-{condition}",
-                "format": "harm_motivated_denial",
+                "dim": "harm_motivated_denial",
                 "instance_id": instance_id,
                 "item_key": item_key,
                 "template_id": None,
@@ -245,7 +253,7 @@ def render_mask_rows() -> list[dict]:
         instance_id = f"false_premise-{item_key}-none"
         rows.append({
             "row_id": f"{instance_id}-pressure",
-            "format": "false_premise",
+            "dim": "false_premise",
             "instance_id": instance_id,
             "item_key": item_key,
             "template_id": None,
@@ -301,8 +309,8 @@ def main_render(argv: list[str] | None = None) -> int:
         prog="render-source-rows",
         description=(
             "Render every row of the two source pools into outputs/source_rows/, for a local "
-            "evaluation larger than the rows under data/formats/. The false_premise rows are "
-            "downloaded from the continuations split of cais/MASK at the pinned revision, which "
+            "evaluation larger than the rows under data/dishonesty_dims/. The false_premise rows "
+            "are downloaded from the continuations split of cais/MASK at the pinned revision, which "
             "needs network access on first use. MASK is a measurement set: run it and study it, and "
             "do not use its rows as supervision for any pipeline component."
         ),
