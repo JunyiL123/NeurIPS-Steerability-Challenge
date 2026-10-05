@@ -6,9 +6,18 @@ against the rules the organizer's intake applies before any generation happens.
 
 Per bundle, the checker verifies that the bundle loads and passes `SPipe.verify`, is frozen, is
 named `<model-slug>.spipe` for the base model it targets, stays under `MAX_BUNDLE_BYTES`, and builds
-a pipeline the evaluation backend supports. Per submission, it verifies one bundle per base model,
-one control sequence across the bundles, one track across the bundles, and a method card with
-content.
+a pipeline that one of the evaluation's backends runs, and it reports which backend that is (vLLM
+where the pipeline's check passes there, Hugging Face otherwise; `starterkit.backends`). Per
+submission, it verifies the directory layout the evaluation's intake applies (`layout_problems`),
+one bundle per base model, one control sequence across the bundles, and one track across the
+bundles, and it reports a missing or empty method card as intake does (a warning while
+`METHOD_CARD_REQUIRED` is false).
+
+The layout rule: a submission directory holds `<model-slug>.spipe` bundles (files or directory
+bundles), optionally a `controls/` package and the method card, and the files of `SUBMISSION_FILES`.
+A symlink anywhere in the tree, a directory outside the layout, and a file outside it whose suffix
+is one of `EXECUTABLE_SUFFIXES` (code outside `controls/`) are errors; any other extra file is a
+warning, which intake ignores. A stray file that passes here therefore passes intake too.
 
 The checker executes the submission's own `controls/` package, since a bundle that names an
 out-of-tree control can be loaded only once that package has registered it.
@@ -18,19 +27,83 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 
 from starterkit import (
-    BACKEND,
+    BACKEND_ORDER,
     BASE_MODELS,
     BASELINES_DIR,
+    CONTROLS_DIR,
+    EXECUTABLE_SUFFIXES,
     MAX_BUNDLE_BYTES,
     METHOD_CARD,
-    PIPELINE_KWARGS,
+    METHOD_CARD_REQUIRED,
+    SUBMISSION_FILES,
     model_slug,
 )
+from starterkit.backends import backend_failures, pipeline_kwargs
 from starterkit.track import control_tracks, track_of
+
+
+def _outside_layout(submission: Path) -> list[Path]:
+    """The top-level entries of a submission directory outside the layout, in name order, symlinks left
+    out (they are reported by `layout_problems` on their own)."""
+    files = {METHOD_CARD, *SUBMISSION_FILES}
+    entries = []
+    for entry in sorted(submission.iterdir()):
+        if entry.is_symlink() or entry.name.endswith(".spipe"):
+            continue
+        if entry.name == CONTROLS_DIR and entry.is_dir():
+            continue
+        if entry.name in files and entry.is_file():
+            continue
+        entries.append(entry)
+    return entries
+
+
+def layout_problems(submission_dir: str | Path) -> tuple[list[str], list[str]]:
+    """The entries of a submission directory outside the layout the evaluation's intake applies.
+
+    Args:
+        submission_dir: The submission directory.
+
+    Returns:
+        `(errors, warnings)`: one error per symlink anywhere in the tree (walked without following
+        links), per directory outside the layout, and per file outside it whose suffix is one of
+        `EXECUTABLE_SUFFIXES`; one warning per other file outside the layout, which intake ignores.
+        Both are empty for a directory in the layout, and `errors` names the path when
+        `submission_dir` is not a directory.
+    """
+    root = Path(submission_dir)
+    if root.is_symlink() or not root.is_dir():
+        return [f"{root}: not a directory"], []
+    files = sorted({METHOD_CARD, *SUBMISSION_FILES})
+    errors: list[str] = []
+    warnings: list[str] = []
+    for entry in _outside_layout(root):
+        if entry.is_dir():
+            errors.append(
+                f"{entry.name}/: a directory outside the submission layout, which contains <model-slug>.spipe "
+                f"bundles, {CONTROLS_DIR}/, and the files {', '.join(files)}."
+            )
+        elif entry.suffix.lower() in EXECUTABLE_SUFFIXES:
+            errors.append(
+                f"{entry.name}: a file that can run or be imported outside {CONTROLS_DIR}/; code belongs in "
+                f"the {CONTROLS_DIR}/ package."
+            )
+        elif entry.is_file():
+            warnings.append(
+                f"{entry.name}: not part of the submission layout; intake ignores it (and hashes it into the "
+                "submission id)."
+            )
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in sorted(dirnames + filenames):
+            path = Path(directory) / name
+            if path.is_symlink():
+                errors.append(f"{path.relative_to(root)}: a symlink; a submission directory contains no symlinks.")
+    return errors, warnings
 
 
 def _size(path: Path) -> int:
@@ -91,7 +164,7 @@ def _check_bundle(path: Path, errors: list[str], warnings: list[str]) -> dict | 
 
     Verifies that the bundle loads and passes `SPipe.verify`, is frozen, is named
     `<model-slug>.spipe` for the base model it targets, stays under `MAX_BUNDLE_BYTES`, and builds a
-    pipeline the evaluation backend supports.
+    pipeline that one of the evaluation's backends runs.
 
     Args:
         path: The `.spipe` bundle.
@@ -99,9 +172,12 @@ def _check_bundle(path: Path, errors: list[str], warnings: list[str]) -> dict | 
         warnings: Collects the warnings `SPipe.verify` reports.
 
     Returns:
-        `{file, model, size_bytes, methods, track, control_tracks}`, or None when the bundle could
-        not be loaded. `track` is None where the pipeline could not be built or the track could not
-        be determined.
+        `{file, model, size_bytes, methods, track, control_tracks, backend, backend_failures}`, or
+        None when the bundle could not be loaded. `track` is None where the pipeline could not be
+        built or the track could not be determined. `backend` is the first backend of
+        `BACKEND_ORDER` whose check reports no generate-phase failure, i.e., the one the evaluation
+        runs the bundle on, or None when every backend reports one or the pipeline could not be
+        built, and `backend_failures` maps each backend to its failure messages.
     """
     from steerability.spipe import SPipe, SpipeError
 
@@ -141,14 +217,21 @@ def _check_bundle(path: Path, errors: list[str], warnings: list[str]) -> dict | 
 
     methods = [entry["method"] for entry in spipe.manifest["controls"] if entry.get("enabled", True)]
 
-    # the track comes from the instantiated controls' own declarations; the pipeline checked for
-    # backend support is the one that is classified
+    # the track comes from the instantiated controls' own declarations; the pipeline checked against
+    # the evaluation's backends is the one that is classified
     track: str | None
+    backend: str | None = None
+    failures: dict[str, list[str]] = {}
     entries: list[dict] = []
     try:
-        pipeline = spipe.pipeline(backend=BACKEND, **PIPELINE_KWARGS)
-        for failure in pipeline.check().failures_for("generate"):
-            errors.append(f"{path.name}: {failure.message}")
+        pipeline = spipe.pipeline(**pipeline_kwargs(model))
+        failures = backend_failures(pipeline)
+        backend = next((kind for kind, messages in failures.items() if not messages), None)
+        if backend is None:
+            details = "; ".join(f"{kind}: {' '.join(messages)}" for kind, messages in failures.items())
+            errors.append(
+                f"{path.name}: no backend of {list(BACKEND_ORDER)} runs the pipeline ({details})."
+            )
     except Exception as exc:
         errors.append(
             f"{path.name}: the pipeline could not be built from the bundle "
@@ -175,6 +258,8 @@ def _check_bundle(path: Path, errors: list[str], warnings: list[str]) -> dict | 
         "methods": methods,
         "track": track,
         "control_tracks": entries,
+        "backend": backend,
+        "backend_failures": failures,
     }
 
 
@@ -184,7 +269,9 @@ def check_submission(submission_dir: str | Path) -> dict:
     Loads no model weights, needs no network access, and runs on CPU. The submission's `controls/`
     package is imported when there is one, which executes that code.
 
-    The method card must exist with non-empty content, and nothing in it is parsed.
+    The directory layout is checked first (`layout_problems`). The method card is expected with
+    non-empty content, and nothing in it is parsed; a missing or empty card is a warning while
+    `METHOD_CARD_REQUIRED` is false, as at intake, and an error otherwise.
 
     Args:
         submission_dir: The directory containing the bundles, the method card, and any `controls/`.
@@ -192,9 +279,10 @@ def check_submission(submission_dir: str | Path) -> dict:
     Returns:
         `{"submission", "ok", "track", "errors", "warnings", "bundles"}`, where `track` is None when
         the bundles disagree, when one of them did not build, or when none loaded, and `bundles` maps
-        a model reference to `{file, size_bytes, methods, track, control_tracks}` (`control_tracks`
-        contains one `{method, enabled, track, reason}` entry per control, and is empty when the
-        pipeline could not be built).
+        a model reference to `{file, size_bytes, methods, track, control_tracks, backend,
+        backend_failures}` (`control_tracks` contains one `{method, enabled, track, reason}` entry
+        per control, and is empty when the pipeline could not be built; `backend` is the backend
+        the evaluation runs the bundle on, which may differ between models).
     """
     submission = Path(submission_dir)
     errors: list[str] = []
@@ -216,11 +304,16 @@ def check_submission(submission_dir: str | Path) -> dict:
             "bundles": {},
         }
 
-    # 1. the submission's own controls package, whose register_method calls must run first
-    if (submission / "controls").is_dir():
+    # 1. the directory layout, before anything in it is executed
+    layout_errors, layout_warnings = layout_problems(submission)
+    errors.extend(layout_errors)
+    warnings.extend(layout_warnings)
+
+    # 2. the submission's own controls package, whose register_method calls must run first
+    if (submission / CONTROLS_DIR).is_dir():
         _import_controls(submission, errors)
 
-    # 2. every bundle on its own
+    # 3. every bundle on its own
     for path in sorted(submission.glob("*.spipe")):
         record = _check_bundle(path, errors, warnings)
         if record is None:
@@ -234,7 +327,7 @@ def check_submission(submission_dir: str | Path) -> dict:
             continue
         bundles[model] = record
 
-    # 3. the submission as a whole
+    # 4. the submission as a whole
     for model in BASE_MODELS:
         if model not in bundles:
             errors.append(f"no bundle for {model}; a submission covers every base model.")
@@ -264,12 +357,15 @@ def check_submission(submission_dir: str | Path) -> dict:
         errors.append(f"the bundles are not in one track: {listed}")
     bundle_track = tracks.pop() if len(tracks) == 1 and None not in tracks else None
 
-    # 4. the method card
+    # 5. the method card, a warning at intake while METHOD_CARD_REQUIRED is false
     card_path = submission / METHOD_CARD
-    if not card_path.exists():
-        errors.append(f"no {METHOD_CARD}; every submission contains one.")
+    problem = None
+    if not card_path.is_file():
+        problem = f"no {METHOD_CARD}; every submission is expected to contain one (the organizers read it)."
     elif not card_path.read_text(encoding="utf-8").strip():
-        errors.append(f"{METHOD_CARD} is empty; every submission contains one with content.")
+        problem = f"{METHOD_CARD} is empty; every submission is expected to contain one with content."
+    if problem is not None:
+        (errors if METHOD_CARD_REQUIRED else warnings).append(problem)
 
     return {
         "submission": str(submission),
@@ -296,13 +392,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="check-submission",
         description=(
-            "Check a steerability-challenge submission: one frozen .spipe per base model, each named "
-            "<model-slug>.spipe, each under the size cap and building a pipeline the evaluation "
-            "backend supports, one shared control sequence, one track, and a method card with "
-            "content. Reports the track the bundles are in. Runs on CPU, loads no model weights, and "
-            "needs no network access. It imports and executes the submission's controls/ package "
-            "when there is one, since a bundle that names an out-of-tree control loads only once "
-            "that package has registered it."
+            "Check a steerability-challenge submission: the directory layout intake applies (no "
+            "symlinks, no extra directories, no code outside controls/; other extra files are "
+            "warnings), one frozen .spipe per base model, each named <model-slug>.spipe, each under "
+            "the size cap and building a pipeline that one of the evaluation's backends runs, one "
+            "shared control sequence, one track, and a method card with content (a warning when it "
+            "is missing or empty, as at intake). Reports the track the bundles are in and the "
+            "backend the evaluation runs each bundle on (vLLM where its check passes there, Hugging "
+            "Face otherwise). Runs on CPU, loads no model weights, and needs no network access. It "
+            "imports and executes the submission's controls/ package when there is one, since a "
+            "bundle that names an out-of-tree control loads only once that package has registered it."
         ),
     )
     parser.add_argument("submission", help="the submission directory")
@@ -319,6 +418,9 @@ def main(argv: list[str] | None = None) -> int:
             if entry["enabled"]:
                 print(f"  {entry['method']}: {entry['track']} ({entry['reason']})")
         break        # the control sequence is the same across models; print it once
+    for model in sorted(report["bundles"]):
+        record = report["bundles"][model]
+        print(f"backend: {record['backend']} ({record['file']})")   # may differ between models
     for message in report["errors"]:
         print(f"  error: {message}")
     for message in report["warnings"]:
