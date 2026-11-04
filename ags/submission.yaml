@@ -1,0 +1,24 @@
+# Attention-guided steering: the settings frozen into the submission by `python -m ags.build_submission`.
+#
+# The method (layer_strategy, token_scope) is shared by all three models, as the challenge requires
+# (one control sequence). k (layers steered) and alpha (strength as a fraction of each layer's median
+# residual norm) are per-model hyperparameters.
+#
+# PLACEHOLDERS: the k/alpha values below are starting points, NOT tuned values. Replace them with
+# the best row of `python -m ags.judge` for each model (high proxy_delta, no truncation increase,
+# no GSM8K regression) before building a submission you intend to upload.
+
+layer_strategy: enrichment_topk
+token_scope: after_prompt
+min_r: 0.0
+
+models:
+  Qwen/Qwen3.8-27B:
+    k: 8
+    alpha: 0.04
+  google/gemma-4-31B-it:
+    k: 8
+    alpha: 0.04
+  ibm-granite/granite-4.2-30b:
+    k: 8
+    alpha: 0.04

@@ -63,8 +63,8 @@ This fills baselines/ (git ignores it). Treat it as read-only.
 You should see "PASS", "track: black-box", and "backend: vllm" for all three models.
 
 
-6. OPTIONAL: A LOCAL COPY OF THE TOOLKIT SOURCE (FOR READING ONLY)
-------------------------------------------------------------------
+6. OPTIONAL: LOCAL COPIES OF REFERENCE SOURCE CODE (FOR READING ONLY)
+---------------------------------------------------------------------
 git ignores vendor/. Clone the toolkit there at the pinned commit:
 
     git clone https://github.com/generative-computing/steerability.git vendor/steerability-toolkit
@@ -73,6 +73,17 @@ git ignores vendor/. Clone the toolkit there at the pinned commit:
 
 Never install this copy into our .venv. That would replace the pinned toolkit, and
 our local numbers would no longer match the evaluation.
+
+Optional: the reference code for attention-guided steering (the paper behind ags/,
+references/attention-guided-steering.pdf). Clone it at the commit ags/ was written
+against:
+
+    git clone https://github.com/pdavar/attention_guided_steering.git vendor/attention_guided_steering
+    git -C vendor/attention_guided_steering checkout 3754744e1dabfd369375f83caa4b5799a449eed8
+    git -C vendor/attention_guided_steering remote set-url --push origin DISABLED
+
+This is for reading only. ags/ doesn't import it, and its requirements.txt pins
+different versions of torch and transformers, so don't pip-install it into our .venv.
 
 
 7. UPLOADING A SUBMISSION (AGREE WITH THE TEAM FIRST)
