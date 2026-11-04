@@ -26,25 +26,19 @@ def load_fit(path: str | Path) -> dict:
     return torch.load(path, map_location="cpu", weights_only=False)
 
 
-def candidate_layers(fit: dict, min_r: float = 0.0) -> list[int]:
+def candidate_layers(fit: dict) -> list[int]:
     """Every layer except the first and the last (the paper does not steer the first block, and
-    the last layer's output feeds the unembedding directly), with validation r >= `min_r`."""
-    num_layers = fit["num_layers"]
-    return [layer for layer in range(1, num_layers - 1) if fit["val_r"][layer] >= min_r]
+    the last layer's output feeds the unembedding directly)."""
+    return list(range(1, fit["num_layers"] - 1))
 
 
 def select_layers(fit: dict, settings: SteerSettings) -> list[int]:
     """The layers to steer under `settings`, ascending."""
-    candidates = candidate_layers(fit, settings.min_r)
-    if not candidates:
-        raise ValueError(f"no candidate layer has validation r >= {settings.min_r}")
+    candidates = candidate_layers(fit)
     if settings.layer_strategy == "all":
         return candidates
-    if settings.layer_strategy == "enrichment_topk":
-        # concept enrichment first, validation correlation as the tie-break
-        key = lambda layer: (-fit["enrichment"][layer], -fit["val_r"][layer])
-    else:
-        key = lambda layer: (-fit["val_r"][layer], -fit["enrichment"][layer])
+    # concept enrichment first, validation correlation as the tie-break
+    key = lambda layer: (-fit["enrichment"][layer], -fit["val_r"][layer])
     return sorted(sorted(candidates, key=key)[:settings.k])
 
 

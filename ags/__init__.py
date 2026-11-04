@@ -21,7 +21,7 @@ Modules:
     prompts:          the fit prompt set and the held-out dev rows
     render:           chat rendering as the evaluation does it; prefix span and template tail
     capture:          one forward pass: attention to the prefix, permutation test, layer outputs
-    estimators:       RFM (AGOP), ridge, and mean-difference direction estimators
+    estimators:       RFM (AGOP) direction estimator
     fit:              CLI, fit one base model and save `outputs/ags/<slug>/fit.pt`
     steer:            layer selection and the toolkit pipeline built from a fit
     sweep:            CLI, generate held-out dev rows over a (k, alpha) grid with one model load

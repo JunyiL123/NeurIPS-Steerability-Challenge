@@ -35,7 +35,7 @@ DEFAULT_OUT = OUTPUTS_DIR / "submission" / "ags"
 
 def load_settings(path: Path) -> dict[str, SteerSettings]:
     spec = yaml.safe_load(path.read_text())
-    shared = {key: spec[key] for key in ("layer_strategy", "token_scope", "min_r") if key in spec}
+    shared = {key: spec[key] for key in ("layer_strategy", "token_scope") if key in spec}
     missing = set(BASE_MODELS) - set(spec.get("models", {}))
     if missing:
         raise ValueError(f"{path} has no settings for {sorted(missing)}")
@@ -90,7 +90,7 @@ def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings]) -> st
         f"- `activation_adapter` (state control, white-box): an `AdditiveTransform` at `layer_output` on the "
         f"layers below, adding `alpha * median residual norm * u_l` on `{shared.token_scope}` tokens, where "
         f"`u_l` is the fitted unit direction of layer `l`. Layer selection: `{shared.layer_strategy}` "
-        f"(first and last layers excluded). Directions: {config.estimator.upper()} with {config.labels} labels.",
+        f"(first and last layers excluded). Directions: RFM with soft labels.",
     ]
     for model, fit in fits.items():
         info = describe(fit, settings[model])

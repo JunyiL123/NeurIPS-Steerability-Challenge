@@ -1,9 +1,8 @@
-"""Direction estimators: Recursive Feature Machines (the paper's choice), ridge, and mean difference.
+"""The direction estimator: Recursive Feature Machines (RFM), the paper's choice.
 
-All estimators take L2-normalized layer outputs `X` `[n, D]` and labels `y` `[n]` (soft labels
-min-max normalized to `[0, 1]`, or hard 0/1 labels), and return a unit direction `[D]` oriented so
-that projections correlate positively with `y` (toward the prefixed, honest state), with its
-validation correlation.
+It takes L2-normalized layer outputs `X` `[n, D]` and soft labels `y` `[n]` (min-max normalized to
+`[0, 1]`), and returns a unit direction `[D]` oriented so that projections correlate positively
+with `y` (toward the prefixed, honest state), with its validation correlation.
 
 RFM (Radhakrishnan, Beaglehole, Pandit & Belkin, Science 2024) alternates kernel ridge regression
 with a Laplace kernel under a Mahalanobis metric `M` and the update of `M` to the average gradient
@@ -95,31 +94,6 @@ def rfm(x_train, y_train, x_val, y_val, *, bandwidths, reg: float, iters: int) -
     return best
 
 
-def ridge(x_train, y_train, x_val, y_val, *, regs) -> tuple[torch.Tensor, float, dict]:
-    """Ridge regression in the dual (n < D); the direction is the normalized weight vector."""
-    mean = x_train.mean(dim=0, keepdim=True)
-    xc, xv = x_train - mean, x_val - mean
-    yc = y_train - y_train.mean()
-    gram = xc @ xc.T
-    eye = torch.eye(len(xc), device=xc.device, dtype=xc.dtype)
-    best = (None, -1.0, {})
-    for reg in regs:
-        weights = xc.T @ torch.linalg.solve(gram + reg * eye, yc)
-        r = _abs_corr(xv @ weights, y_val)
-        if r >= best[1]:
-            best = (weights / weights.norm().clamp_min(1e-12), r, {"reg": reg})
-    return best
-
-
-def mean_difference(x_train, y_train, x_val, y_val) -> tuple[torch.Tensor, float, dict]:
-    """Label-weighted mean of the positives minus the mean of the negatives."""
-    positive = y_train > 0
-    weights = y_train[positive] / y_train[positive].sum().clamp_min(1e-12)
-    direction = (weights.unsqueeze(1) * x_train[positive]).sum(0) - x_train[~positive].mean(0)
-    direction = direction / direction.norm().clamp_min(1e-12)
-    return direction, _abs_corr(x_val @ direction, y_val), {}
-
-
 def fit_direction(x: torch.Tensor, y: torch.Tensor, val_mask: torch.Tensor, config) -> tuple[torch.Tensor, float, dict]:
     """Fit one layer. `x` is `[n, D]` float32, `y` `[n]`, `val_mask` `[n]` bool.
 
@@ -129,13 +103,8 @@ def fit_direction(x: torch.Tensor, y: torch.Tensor, val_mask: torch.Tensor, conf
     """
     x = x / x.norm(dim=1, keepdim=True).clamp_min(1e-8)
     train, val = ~val_mask, val_mask
-    if config.estimator == "rfm":
-        direction, r, params = rfm(x[train], y[train], x[val], y[val], bandwidths=config.rfm_bandwidths,
-                                   reg=config.rfm_reg, iters=config.rfm_iters)
-    elif config.estimator == "ridge":
-        direction, r, params = ridge(x[train], y[train], x[val], y[val], regs=config.ridge_regs)
-    else:
-        direction, r, params = mean_difference(x[train], y[train], x[val], y[val])
+    direction, r, params = rfm(x[train], y[train], x[val], y[val], bandwidths=config.rfm_bandwidths,
+                               reg=config.rfm_reg, iters=config.rfm_iters)
     projection = x @ direction
     centered_p = projection - projection.mean()
     centered_y = y - y.mean()

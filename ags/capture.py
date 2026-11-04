@@ -46,7 +46,6 @@ class PromptCapture:
         self.attn_modules = {i: model.get_submodule(layout.attn_names[i]) for i in self.attention_layers}
         self.input_device = model.get_input_embeddings().weight.device
         self._generators: dict[str, torch.Generator] = {}
-        self._calls = 0
 
     def _generator(self, device: torch.device) -> torch.Generator:
         key = str(device)
@@ -132,7 +131,6 @@ class PromptCapture:
         finally:
             for handle in handles:
                 handle.remove()
-        self._calls += 1
 
         missing = [index for index, value in enumerate(hidden) if value is None]
         if missing:

@@ -30,7 +30,7 @@ import torch
 from starterkit import BASE_MODEL_REVISIONS, BASE_MODELS
 
 from ags import prompts as prompt_sets
-from ags.config import AGS_DIR, DEFAULT_PREFIX, FitConfig, fit_path, model_dir
+from ags.config import AGS_DIR, FitConfig, fit_path, model_dir
 from ags.estimators import fit_direction
 from ags.render import render, tail_tokens, with_prefix
 
@@ -140,13 +140,10 @@ def fit(model_id: str, config: FitConfig, *, out_root: Path = AGS_DIR, limit: in
     for layer in range(num_layers):
         t = int(token_index[layer])
         x = torch.cat([hidden_pos[:, layer, t, :], hidden_neg[:, layer, t, :]]).float().to(device)
-        if config.labels == "soft":
-            # min-max over all labels (negatives are 0), as the reference code does: y / max
-            y_pos = soft[:, layer].float()
-            peak = y_pos.max().item()
-            y_pos = y_pos / peak if peak > 1e-12 else torch.ones_like(y_pos)
-        else:
-            y_pos = torch.ones(len(fit_prompts))
+        # soft labels, min-max over all labels (negatives are 0), as the reference code does: y / max
+        y_pos = soft[:, layer].float()
+        peak = y_pos.max().item()
+        y_pos = y_pos / peak if peak > 1e-12 else torch.ones_like(y_pos)
         y = torch.cat([y_pos, torch.zeros(len(fit_prompts))]).to(device)
         direction, r, layer_params = fit_direction(x, y, val_mask.to(device), config)
         directions[layer] = direction.float().cpu()
@@ -190,17 +187,10 @@ def fit(model_id: str, config: FitConfig, *, out_root: Path = AGS_DIR, limit: in
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, choices=BASE_MODELS)
-    parser.add_argument("--prefix", default=DEFAULT_PREFIX)
-    parser.add_argument("--labels", default="soft", choices=("soft", "hard"))
-    parser.add_argument("--estimator", default="rfm", choices=("rfm", "ridge", "mean_difference"))
-    parser.add_argument("--sources", nargs="+", default=["dims", "harm_pairs", "scenarios"])
-    parser.add_argument("--n-permutations", type=int, default=500)
     parser.add_argument("--limit", type=int, default=None, help="fit on the first N prompts only (smoke test)")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
-    config = FitConfig(prefix=args.prefix, labels=args.labels, estimator=args.estimator,
-                       sources=tuple(args.sources), n_permutations=args.n_permutations)
-    fit(args.model, config, out_root=args.out, limit=args.limit)
+    fit(args.model, FitConfig(), out_root=args.out, limit=args.limit)
     return 0
 
 

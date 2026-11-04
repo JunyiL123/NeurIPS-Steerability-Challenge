@@ -10,7 +10,6 @@
 
 layer_strategy: enrichment_topk
 token_scope: after_prompt
-min_r: 0.0
 
 models:
   Qwen/Qwen3.8-27B:

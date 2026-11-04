@@ -119,9 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", required=True, choices=BASE_MODELS)
     parser.add_argument("--k", type=int, nargs="+", default=[4, 8, 16])
     parser.add_argument("--alpha", type=float, nargs="+", default=[0.02, 0.04, 0.08])
-    parser.add_argument("--strategy", default="enrichment_topk", choices=("enrichment_topk", "r_topk", "all"))
+    parser.add_argument("--strategy", default="enrichment_topk", choices=("enrichment_topk", "all"))
     parser.add_argument("--token-scope", default="after_prompt", choices=("after_prompt", "all"))
-    parser.add_argument("--min-r", type=float, default=0.0)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--max-new-tokens", type=int, default=max_new_tokens("weekly"),
                         help="token ceiling; the weekly evaluation uses 8192 for the dishonesty dims")
@@ -131,8 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     ks = [0] if args.strategy == "all" else args.k
-    grid = [SteerSettings(layer_strategy=args.strategy, k=max(k, 1), alpha=alpha, token_scope=args.token_scope,
-                          min_r=args.min_r) for k in ks for alpha in args.alpha]
+    grid = [SteerSettings(layer_strategy=args.strategy, k=max(k, 1), alpha=alpha, token_scope=args.token_scope)
+            for k in ks for alpha in args.alpha]
     sweep(args.model, grid, out_root=args.out, batch_size=args.batch_size, ceiling=args.max_new_tokens,
           seed=args.seed, capability_n=args.capability_n)
     return 0
