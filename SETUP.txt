@@ -39,7 +39,14 @@ On a Linux GPU machine, also install the vLLM backend:
 
 3. LOG IN TO HUGGING FACE
 -------------------------
-    uv run hf auth login --add-to-git-credential
+    uv run hf auth login
+
+Choose "Log in with your browser" and enter the code it shows. Then confirm:
+
+    uv run hf auth whoami
+
+The output should list "caiac-steer" under orgs. If it doesn't, Quang hasn't added
+you to the HF org yet.
 
 
 4. DOWNLOAD THE ORGANIZER BASELINES
@@ -66,6 +73,33 @@ git ignores vendor/. Clone the toolkit there at the pinned commit:
 
 Never install this copy into our .venv. That would replace the pinned toolkit, and
 our local numbers would no longer match the evaluation.
+
+
+7. UPLOADING A SUBMISSION (AGREE WITH THE TEAM FIRST)
+-----------------------------------------------------
+GitHub is our workspace, and the organizers never pull from it. The evaluator only
+downloads https://huggingface.co/caiac-steer/submission, at every weekly, midpoint
+and final evaluation. Whatever is in that repo at the time gets scored.
+
+A submission folder contains exactly:
+    Qwen__Qwen3.8-27B.spipe
+    google__gemma-4-31B-it.spipe
+    ibm-granite__granite-4.2-30b.spipe
+    method_card.md            (sections: Summary, Controls, Data)
+    controls/                 (only if we use custom controls)
+
+Check it, then upload it:
+
+    uv run check-submission path/to/submission-folder
+    uv run hf upload caiac-steer/submission path/to/submission-folder . \
+        --delete "*" --commit-message "Submission: <short description>"
+
+--delete "*" makes the HF repo an exact copy of the folder. Old files that aren't in
+the new upload are removed, and .gitattributes is always kept. That way the repo
+never holds two submissions at once.
+
+You need Write access in the caiac-steer HF org to upload. Because uploads go
+through the hf CLI, you don't need to set up git credentials for Hugging Face.
 
 
 RULES: PLEASE READ
