@@ -1,0 +1,36 @@
+[project]
+name            = "steerability-challenge-starter-kit"
+version         = "0.3.0"
+description     = "Starter kit for the steerability challenge"
+readme          = "README.md"
+requires-python = ">=3.12"
+
+dependencies = [
+    "steerability @ git+https://github.com/generative-computing/steerability.git@4459fce2cf8737cf6e0811a33f4d5b01f0e4dcc6",
+    "pyyaml>=6.0",
+    "pandas>=2.2.3,<3.0.0",
+    "jupyter>=1.1.1",
+    "datasets>=4.7.0",
+    "huggingface_hub>=1.0",
+]
+
+# `uv sync --extra vllm` adds the toolkit's vLLM backend, for local generation on the evaluation's
+# vLLM engine (`starterkit.generate.load_pipeline(..., backend="vllm")`); the checker and the
+# Hugging Face path need no extra
+[project.optional-dependencies]
+vllm = [
+    "steerability[vllm] @ git+https://github.com/generative-computing/steerability.git@4459fce2cf8737cf6e0811a33f4d5b01f0e4dcc6",
+]
+
+[project.scripts]
+check-submission = "starterkit.check:main"
+fetch-baselines  = "starterkit.baselines:main"
+render-source-rows = "starterkit.rows:main_render"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "starterkit"
+
+[build-system]
+requires      = ["uv_build>=0.8.9,<0.9.0"]
+build-backend = "uv_build"
