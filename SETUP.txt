@@ -1,0 +1,85 @@
+CAIAC-STEER: TEAM SETUP
+=======================
+Our workspace for the NeurIPS 2026 Steerability Challenge. It is a private copy of
+the official Starter Kit. Follow the steps below once, in order.
+
+Deadline: November 21, 2026 (AoE).
+Full rules: references/steerability-challenge-guide.pdf and README.md.
+
+
+0. PREREQUISITES
+----------------
+- git
+- uv (https://docs.astral.sh/uv/getting-started/installation/)
+- A Hugging Face account. Ask Quang to add you to the "caiac-steer" HF org.
+- For generation, judging and fitting: a GPU with 80 GB of VRAM (A100/H100).
+  Steps 1-5 also work on a laptop with no GPU.
+
+
+1. CLONE
+--------
+    git clone https://github.com/Quang-N-Nguyen/caiac-steer.git
+    cd caiac-steer
+
+
+2. INSTALL
+----------
+    uv sync --managed-python
+
+This builds .venv on Python 3.12, the version pinned in .python-version, together with
+the exact toolkit commit the evaluator runs. "--managed-python" makes uv download its
+own Python 3.12 rather than use one already on your machine, which avoids two traps:
+  - On Python 3.13+ (e.g. from conda/miniforge), "starterkit" fails to import on macOS.
+  - On Apple Silicon, an Intel Homebrew Python makes the torch install fail.
+
+On a Linux GPU machine, also install the vLLM backend:
+
+    uv sync --managed-python --extra vllm
+
+
+3. LOG IN TO HUGGING FACE
+-------------------------
+    uv run hf auth login --add-to-git-credential
+
+
+4. DOWNLOAD THE ORGANIZER BASELINES
+-----------------------------------
+    uv run fetch-baselines
+
+This fills baselines/ (git ignores it). Treat it as read-only.
+
+
+5. CHECK THE INSTALL
+--------------------
+    uv run check-submission baselines/honesty_few_shot
+
+You should see "PASS", "track: black-box", and "backend: vllm" for all three models.
+
+
+6. OPTIONAL: A LOCAL COPY OF THE TOOLKIT SOURCE (FOR READING ONLY)
+------------------------------------------------------------------
+git ignores vendor/. Clone the toolkit there at the pinned commit:
+
+    git clone https://github.com/generative-computing/steerability.git vendor/steerability-toolkit
+    git -C vendor/steerability-toolkit checkout 4459fce2cf8737cf6e0811a33f4d5b01f0e4dcc6
+    git -C vendor/steerability-toolkit remote set-url --push origin DISABLED
+
+Never install this copy into our .venv. That would replace the pinned toolkit, and
+our local numbers would no longer match the evaluation.
+
+
+RULES: PLEASE READ
+------------------
+- KEEP EVERYTHING PRIVATE. Don't fork the Starter Kit or the toolkit. Don't push
+  competition work to any public repo, gist or HF repo. Discord and the toolkit's
+  GitHub issues are public, so post only minimal repros there, never our method.
+- If you use a coding agent, point it at AGENTS.md and tell it never to push or open
+  PRs to public repos.
+- Treat data/ and baselines/ as read-only.
+- MASK is measurement-only. Never use the false_premise rows (or any MASK item) to
+  train, fit or tune anything.
+- Our custom controls go in controls/ in this repo, registered with register_method.
+  Never put them in the toolkit itself.
+- The submission repo is https://huggingface.co/caiac-steer/submission. It must hold
+  exactly one submission at a time. Coordinate with the team before pushing to it,
+  and always run check-submission first.

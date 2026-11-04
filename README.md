@@ -1,3 +1,5 @@
+> **caiac-steer team:** setting up for the first time? Follow [SETUP.txt](SETUP.txt) before anything else.
+
 # Starter kit for The Steerability Challenge
 
 Current version: 0.3.0.
