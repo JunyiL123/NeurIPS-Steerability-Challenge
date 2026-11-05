@@ -1,15 +1,12 @@
 # Attention-guided steering: the settings frozen into the submission by `python -m ags.build_submission`.
 #
-# The method (layer_strategy, token_scope) is shared by all three models, as the challenge requires
-# (one control sequence). k (layers steered) and alpha (strength as a fraction of each layer's median
-# residual norm) are per-model hyperparameters.
+# k (layers steered: a number for the top k by concept enrichment, or `all` for every layer except
+# the first) and alpha (strength in units of the median residual norm over every layer except the
+# first, so it does not change with k) are per-model hyperparameters. token_scope is set by model in ags/config.py (token_scope_for).
 #
 # PLACEHOLDERS: the k/alpha values below are starting points, NOT tuned values. Replace them with
 # the best row of `python -m ags.judge` for each model (high proxy_delta, no truncation increase,
 # no GSM8K regression) before building a submission you intend to upload.
-
-layer_strategy: enrichment_topk
-token_scope: after_prompt
 
 models:
   Qwen/Qwen3.8-27B:

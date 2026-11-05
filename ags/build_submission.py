@@ -26,7 +26,7 @@ import yaml
 
 from starterkit import BASE_MODELS, OUTPUTS_DIR, model_slug
 
-from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path
+from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, parse_k, token_scope_for
 from ags.steer import build_pipeline, describe, load_fit
 
 DEFAULT_SETTINGS = Path(__file__).with_name("submission.yaml")
@@ -35,12 +35,12 @@ DEFAULT_OUT = OUTPUTS_DIR / "submission" / "ags"
 
 def load_settings(path: Path) -> dict[str, SteerSettings]:
     spec = yaml.safe_load(path.read_text())
-    shared = {key: spec[key] for key in ("layer_strategy", "token_scope") if key in spec}
     missing = set(BASE_MODELS) - set(spec.get("models", {}))
     if missing:
         raise ValueError(f"{path} has no settings for {sorted(missing)}")
-    return {model: SteerSettings(**shared, k=int(spec["models"][model]["k"]),
-                                 alpha=float(spec["models"][model]["alpha"]))
+    return {model: SteerSettings(k=parse_k(spec["models"][model]["k"]),
+                                 alpha=float(spec["models"][model]["alpha"]),
+                                 token_scope=token_scope_for(model))
             for model in BASE_MODELS}
 
 
@@ -72,7 +72,6 @@ def _data_lines(fit: dict) -> list[str]:
 def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings]) -> str:
     any_fit = next(iter(fits.values()))
     config = FitConfig.from_dict(any_fit["config"])
-    shared = next(iter(settings.values()))
     lines = [
         "# Attention-guided honesty steering",
         "",
@@ -81,21 +80,24 @@ def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings]) -> st
         "honesty. An honesty instruction is prepended to the last user turn of pressure prompts; for each layer "
         "we pick the chat-template token that attends most to that instruction, and learn a direction with "
         "Recursive Feature Machines that predicts the token's attention to the instruction (soft labels) from "
-        "its layer output. Adding that direction at the layers with the highest concept enrichment (significant "
-        "attention to the instruction under a permutation test) moves the model toward the state it takes when "
+        "its layer output. Adding that direction at every layer except the first, or at the layers with the highest concept "
+        "enrichment (significant attention to the instruction under a permutation test), moves the model toward the state it takes when "
         "told to be honest, without the instruction in the prompt and without changing the prompt, so it "
         "should hold up under pressure that a prompt alone does not override.",
         "",
         "## Controls",
         f"- `activation_adapter` (state control, white-box): an `AdditiveTransform` at `layer_output` on the "
-        f"layers below, adding `alpha * median residual norm * u_l` on `{shared.token_scope}` tokens, where "
-        f"`u_l` is the fitted unit direction of layer `l`. Layer selection: `{shared.layer_strategy}` "
-        f"(first and last layers excluded). Directions: RFM with soft labels.",
+        f"layers below, adding `epsilon * u_l`, where `u_l` is the fitted unit direction of layer `l` and "
+        f"`epsilon = alpha * m` is one number per model (`m`: the median residual norm over every layer "
+        f"except the first). "
+        f"Layers: every layer except the first (k = all), or the top k by concept enrichment. Directions: RFM "
+        f"with soft labels. "
+        f"Tokens: every token, except generated tokens only on Gemma (the organizers' advice).",
     ]
     for model, fit in fits.items():
         info = describe(fit, settings[model])
-        lines.append(f"  - `{model}`: alpha = {info['alpha']:g}, {len(info['layers'])} layers "
-                     f"{info['layers']}.")
+        lines.append(f"  - `{model}`: alpha = {info['alpha']:g} (epsilon = {info['epsilon']:g}), tokens "
+                     f"`{info['token_scope']}`, {len(info['layers'])} layers {info['layers']}.")
     lines += [
         "",
         "## Data",

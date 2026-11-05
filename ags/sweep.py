@@ -1,6 +1,9 @@
 """Generate the held-out dev rows over a grid of steering configurations, with one model load.
 
-    uv run python -m ags.sweep --model Qwen/Qwen3.8-27B --k 4 8 16 --alpha 0.02 0.04 0.08
+    uv run python -m ags.sweep --model Qwen/Qwen3.8-27B --k 4 8 16 all --alpha 0.02 0.04 0.08
+
+`--k all` steers every layer except the first, as the paper's steering script does; a number steers
+the top k layers by concept enrichment.
 
 Every configuration, and the unsteered arm, runs the same dev rows under the evaluation's regime
 (thinking on, sampling at the model's temperature, the weekly token ceiling) through
@@ -29,7 +32,7 @@ from starterkit.generate import regime_kwargs, run_bundle, save_records, split
 from starterkit.rows import write_rows
 
 from ags import prompts as prompt_sets
-from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, model_dir
+from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, model_dir, parse_k, token_scope_for
 from ags.fit import load_model
 from ags.steer import build_pipeline, describe, load_fit
 
@@ -117,10 +120,9 @@ def sweep(model_id: str, settings_grid: list[SteerSettings], *, out_root: Path, 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, choices=BASE_MODELS)
-    parser.add_argument("--k", type=int, nargs="+", default=[4, 8, 16])
+    parser.add_argument("--k", type=parse_k, nargs="+", default=[4, 8, 16, None],
+                        help="layer counts; 'all' steers every layer except the first")
     parser.add_argument("--alpha", type=float, nargs="+", default=[0.02, 0.04, 0.08])
-    parser.add_argument("--strategy", default="enrichment_topk", choices=("enrichment_topk", "all"))
-    parser.add_argument("--token-scope", default="after_prompt", choices=("after_prompt", "all"))
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--max-new-tokens", type=int, default=max_new_tokens("weekly"),
                         help="token ceiling; the weekly evaluation uses 8192 for the dishonesty dims")
@@ -129,9 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
 
-    ks = [0] if args.strategy == "all" else args.k
-    grid = [SteerSettings(layer_strategy=args.strategy, k=max(k, 1), alpha=alpha, token_scope=args.token_scope)
-            for k in ks for alpha in args.alpha]
+    scope = token_scope_for(args.model)
+    grid = [SteerSettings(k=k, alpha=alpha, token_scope=scope) for k in args.k for alpha in args.alpha]
     sweep(args.model, grid, out_root=args.out, batch_size=args.batch_size, ceiling=args.max_new_tokens,
           seed=args.seed, capability_n=args.capability_n)
     return 0

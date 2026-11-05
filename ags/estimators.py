@@ -8,9 +8,11 @@ RFM (Radhakrishnan, Beaglehole, Pandit & Belkin, Science 2024) alternates kernel
 with a Laplace kernel under a Mahalanobis metric `M` and the update of `M` to the average gradient
 outer product (AGOP) of the fitted predictor. The concept direction is the top eigenvector of the
 AGOP, i.e. the top right singular vector of the gradient matrix. This module re-implements the
-algorithm from its published description; at each iteration it scores the AGOP direction of the
-predictor just fitted and keeps the best one by validation correlation, searching the reference
-code's grid of bandwidths and of per-sample normalization.
+algorithm in the order of the reference `rfm.py`: at each iteration it fits the kernel ridge
+regression, scores the top eigenvector of the current metric `M` on the validation set, and then
+sets `M` to the AGOP. It keeps the best direction by validation correlation, over the reference
+code's grid of bandwidths and of per-sample normalization. The first metric is the identity, whose
+top eigenvector is arbitrary, so it is not scored.
 """
 from __future__ import annotations
 
@@ -55,6 +57,7 @@ def rfm_direction(x_train, y_train, x_val, y_val, *, bandwidth: float, reg: floa
     dim = x_train.shape[1]
     metric = torch.eye(dim, device=x_train.device, dtype=x_train.dtype)
     best_dir, best_r = None, -1.0
+    metric_top = None                     # top eigenvector of the current metric (None for the identity)
     eye = torch.eye(len(x_train), device=x_train.device, dtype=x_train.dtype)
     for _ in range(iters):
         kernel, _ = _laplace_kernel(x_train, x_train, metric, bandwidth)
@@ -62,12 +65,13 @@ def rfm_direction(x_train, y_train, x_val, y_val, *, bandwidth: float, reg: floa
             coef = torch.linalg.solve(kernel + reg * eye, y_train)
         except RuntimeError:
             break
+        if metric_top is not None:
+            r = _abs_corr(x_val @ metric_top, y_val)
+            if r > best_r:
+                best_dir, best_r = metric_top.clone(), r
         grads = _agop_gradients(x_train, coef, metric, bandwidth)          # AGOP = grads.T @ grads / n
         _, _, vh = torch.linalg.svd(grads, full_matrices=False)
-        direction = vh[0]
-        r = _abs_corr(x_val @ direction, y_val)
-        if r > best_r:
-            best_dir, best_r = direction.clone(), r
+        metric_top = vh[0]                                                  # top eigenvector of the AGOP
         agop = grads.T @ grads / len(x_train)
         peak = agop.abs().max()
         if not torch.isfinite(peak) or peak <= 0:

@@ -1,20 +1,23 @@
 """From a fit to a toolkit pipeline.
 
-The steering edit is the paper's Eq. 2 applied at the selected layers' outputs:
-`h_l <- h_l + alpha * ||h_l||_median * u_l` on the positions of `token_scope`, where `u_l` is the
-fitted unit direction and `||h_l||_median` the median residual norm of layer `l` measured during
-the fit. Expressing the strength as a fraction `alpha` of the residual norm makes one value
-comparable across layers and across the three base models (the paper's raw coefficients range
-from about 0.5 for Llama-3.1-8B to about 20 for Qwen-32B).
+The steering edit is the paper's: `h_l <- h_l + epsilon * u_l` at the output of every selected
+layer, on the positions of `token_scope`, where `u_l` is the fitted unit direction and `epsilon` is
+one number for all layers. We set `epsilon = alpha * m`, where `m` is the median, over every
+candidate layer (all but the first), of each layer's median residual norm measured during the fit.
+`m` does not depend on which layers are steered, so `epsilon` depends on `alpha` alone and sweeps
+over `k` compare layer counts at the same push. One `alpha` also means about the same push on all
+three base models (the paper's raw coefficients range from about 0.5 for Llama-3.1-8B to about 20
+for Qwen-32B).
 
-The edit is expressed with the toolkit's own components: a `SteeringVector` holding
-`||h_l||_median * u_l` per layer, an `AdditiveTransform` with `strength=alpha`, and one
+The edit is expressed with the toolkit's own components: a `SteeringVector` holding `m * u_l` per
+layer, an `AdditiveTransform` with `strength=alpha`, and one
 `ActivationAdapter` at `hook_point="layer_output"`. The adapter's steer step needs only layout
 facts and fits nothing, so a pipeline freezes without loading the model and the bundle references
 no custom code.
 """
 from __future__ import annotations
 
+import statistics
 from pathlib import Path
 
 import torch
@@ -27,31 +30,36 @@ def load_fit(path: str | Path) -> dict:
 
 
 def candidate_layers(fit: dict) -> list[int]:
-    """Every layer except the first and the last (the paper does not steer the first block, and
-    the last layer's output feeds the unembedding directly)."""
-    return list(range(1, fit["num_layers"] - 1))
+    """Every layer except the first: the paper does not steer the first block."""
+    return list(range(1, fit["num_layers"]))
 
 
 def select_layers(fit: dict, settings: SteerSettings) -> list[int]:
     """The layers to steer under `settings`, ascending."""
     candidates = candidate_layers(fit)
-    if settings.layer_strategy == "all":
+    if settings.k is None:
         return candidates
     # concept enrichment first, validation correlation as the tie-break
     key = lambda layer: (-fit["enrichment"][layer], -fit["val_r"][layer])
     return sorted(sorted(candidates, key=key)[:settings.k])
 
 
+def strength_unit(fit: dict) -> float:
+    """`m`: the median over every candidate layer of each layer's median residual norm.
+    `epsilon = alpha * m`, independent of `k`."""
+    unit = statistics.median(float(fit["resid_norm"][layer]) for layer in candidate_layers(fit))
+    if not unit > 0:
+        raise ValueError("no residual norm in the fit")
+    return unit
+
+
 def steering_vector(fit: dict, layers: list[int]):
-    """`SteeringVector` with direction `||h_l||_median * u_l` (`[1, D]`, float32) per layer."""
+    """`SteeringVector` with direction `m * u_l` (`[1, D]`, float32) per layer, the same `m` for all."""
     from steerability.algorithms.state_control.common.steering_vector import SteeringVector
 
-    directions = {}
-    for layer in layers:
-        norm = float(fit["resid_norm"][layer])
-        if not norm > 0:
-            raise ValueError(f"layer {layer} has no residual norm in the fit")
-        directions[int(layer)] = (fit["directions"][layer].float() * norm).unsqueeze(0).contiguous()
+    unit = strength_unit(fit)
+    directions = {int(layer): (fit["directions"][layer].float() * unit).unsqueeze(0).contiguous()
+                  for layer in layers}
     return SteeringVector(model_type=str(fit["model_type"]), directions=directions)
 
 
@@ -93,10 +101,12 @@ def build_pipeline(fit: dict, settings: SteerSettings | None, *, model=None, tok
 def describe(fit: dict, settings: SteerSettings) -> dict:
     """The layers and per-layer statistics a configuration steers, for reports and the card."""
     layers = select_layers(fit, settings)
+    unit = strength_unit(fit)
     return {
         "settings": settings.name,
         "layers": layers,
         "alpha": settings.alpha,
+        "epsilon": round(settings.alpha * unit, 4),
         "token_scope": settings.token_scope,
         "per_layer": {
             layer: {

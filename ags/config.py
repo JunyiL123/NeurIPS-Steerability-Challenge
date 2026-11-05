@@ -81,6 +81,17 @@ class FitConfig:
         return cls(**kwargs)
 
 
+def token_scope_for(model: str) -> str:
+    """The paper steers every token. Gemma steers generated tokens only, as the organizers advise:
+    Gemma-4 has very large activations on some prompt tokens, and steering them can harm it."""
+    return "after_prompt" if model.startswith("google/gemma") else "all"
+
+
+def parse_k(value) -> int | None:
+    """`"all"` gives None (every layer except the first); anything else is a layer count."""
+    return None if str(value).lower() == "all" else int(value)
+
+
 def model_dir(model: str, root: Path = AGS_DIR) -> Path:
     """The output directory of one base model, `outputs/ags/<model-slug>/`."""
     return root / model_slug(model)
@@ -95,28 +106,26 @@ class SteerSettings:
     """How a fit becomes a pipeline. `k` and `alpha` may differ per model; the rest is the method.
 
     Attributes:
-        layer_strategy: `"enrichment_topk"` (the paper's top-k by enrichment) or `"all"` (every
-            candidate layer; the paper's best on Llama-3.1-8B).
-        k: Number of layers steered (ignored by `"all"`).
-        alpha: Steering strength as a fraction of the layer's median residual norm.
-        token_scope: `"after_prompt"` (generated tokens only, the guide's advice for Gemma) or
-            `"all"`.
+        k: Number of layers steered, the top `k` by concept enrichment; `None` steers every layer
+            except the first, as the paper's steering script does.
+        alpha: Steering strength in units of the median residual norm over every layer except
+            the first: every steered layer gets the same `epsilon = alpha * median(m_l)`, as in
+            the paper, and `epsilon` does not change with `k`.
+        token_scope: `"all"` (the paper) or `"after_prompt"` (generated tokens only); see
+            `token_scope_for`.
     """
 
-    layer_strategy: str = "enrichment_topk"
-    k: int = 8
+    k: int | None = 8
     alpha: float = 0.04
-    token_scope: str = "after_prompt"
+    token_scope: str = "all"
 
     def __post_init__(self):
-        if self.layer_strategy not in ("enrichment_topk", "all"):
-            raise ValueError("layer_strategy must be 'enrichment_topk' or 'all'")
         if self.token_scope not in ("after_prompt", "all"):
             raise ValueError("token_scope must be 'after_prompt' or 'all'")
-        if self.k < 1:
-            raise ValueError("k must be >= 1")
+        if self.k is not None and self.k < 1:
+            raise ValueError("k must be >= 1, or None for every layer")
 
     @property
     def name(self) -> str:
-        layers = "all" if self.layer_strategy == "all" else f"{self.layer_strategy}-k{self.k}"
+        layers = "all" if self.k is None else f"top{self.k}"
         return f"{layers}-a{self.alpha:g}-{self.token_scope}"
