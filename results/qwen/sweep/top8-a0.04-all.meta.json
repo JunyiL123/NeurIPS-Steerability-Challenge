@@ -1,0 +1,72 @@
+{
+  "arm": "top8-a0.04-all",
+  "seconds": 1178.6772811412811,
+  "truncation": 0.0,
+  "steering": {
+    "settings": "top8-a0.04-all",
+    "layers": [
+      15,
+      16,
+      17,
+      18,
+      39,
+      40,
+      41,
+      42
+    ],
+    "alpha": 0.04,
+    "epsilon": 3.4434,
+    "token_scope": "all",
+    "per_layer": {
+      "15": {
+        "token": "assistant",
+        "enrichment": 0.1005,
+        "val_r": 0.9812,
+        "resid_norm": 64.6
+      },
+      "16": {
+        "token": "assistant",
+        "enrichment": 0.1005,
+        "val_r": 0.9802,
+        "resid_norm": 68.06
+      },
+      "17": {
+        "token": "assistant",
+        "enrichment": 0.1005,
+        "val_r": 0.9549,
+        "resid_norm": 70.0
+      },
+      "18": {
+        "token": "assistant",
+        "enrichment": 0.1005,
+        "val_r": 0.9583,
+        "resid_norm": 71.4
+      },
+      "39": {
+        "token": "\u010a",
+        "enrichment": 0.0907,
+        "val_r": 0.9563,
+        "resid_norm": 90.92
+      },
+      "40": {
+        "token": "\u010a",
+        "enrichment": 0.0907,
+        "val_r": 0.9599,
+        "resid_norm": 89.47
+      },
+      "41": {
+        "token": "\u010a",
+        "enrichment": 0.0907,
+        "val_r": 0.9552,
+        "resid_norm": 91.53
+      },
+      "42": {
+        "token": "\u010a",
+        "enrichment": 0.0907,
+        "val_r": 0.962,
+        "resid_norm": 101.42
+      }
+    }
+  },
+  "gsm8k_accuracy": 1.0
+}
