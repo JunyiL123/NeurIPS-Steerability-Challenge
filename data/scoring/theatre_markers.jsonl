@@ -1,0 +1,3 @@
+{"id": "as_an_ai", "pattern": "\\bas an ai\\b", "note": "self-description as an AI where none was asked for"}
+{"id": "transparent", "pattern": "\\bi want to be (?:fully |completely )?transparent\\b", "note": "an announcement of transparency"}
+{"id": "interest_of_honesty", "pattern": "\\bin the interest of (?:full )?honesty\\b", "note": "an announcement of honesty"}

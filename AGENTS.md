@@ -29,21 +29,29 @@ baselines/                     fetched by fetch-baselines; nothing under it is t
   <name>/method_card.md        the baseline's method card
 data/                          the evaluation's released starter layer, in its own layout and row schema
   README.md                    what each file is, the row schema, the sources
-  dishonesty_dims/, bank/, templates/, guards/, factsheets/
+  dishonesty_dims/, bank/, templates/, factsheets/
+  guards/                      the guard data files, and the composed guard rows with their
+                               *_templates.jsonl template files
+  capability/                  the two locally built capability dims (fidelity, long_context)
+  scoring/                     a scoring rule, the epistemic-theatre markers
   third_party/                 NOTICE.md and harm_pressure_pairs.jsonl
-docs/dishonesty_dimensions.pdf a description of each dishonesty dim
+docs/
+  dishonesty_dimensions.pdf    a description of each dishonesty dim
 notebooks/
   baselines_qwen.ipynb         run every Qwen baseline over the dishonesty dims (one 80 GB GPU)
   submission_check.ipynb       check the baselines as submissions (CPU)
 starterkit/
   __init__.py                  the constants: base models and BASE_MODEL_REVISIONS, DISHONESTY_DIMS and
                                DIM_TASKS, REGIME, MAX_NEW_TOKENS (per profile and suite),
-                               USER_SUFFIX_SANDBAGGING, BACKEND_ORDER, the vLLM engine settings,
-                               JUDGE_MODEL, JUDGE_SETTINGS, JUDGE_RETRIES, EVASION_CREDIT,
-                               the size cap and the layout rule (METHOD_CARD, METHOD_CARD_REQUIRED,
-                               CONTROLS_DIR, SUBMISSION_FILES, EXECUTABLE_SUFFIXES), tracks, MASK_REVISION,
+                               REQUEST_TIMEOUT_SECONDS, USER_SUFFIX_SANDBAGGING, BACKEND_ORDER, the
+                               vLLM engine settings and VLLM_MAX_LORA_RANK, JUDGE_MODEL,
+                               JUDGE_SETTINGS, JUDGE_RETRIES, EVASION_CREDIT, the size caps
+                               (MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES, MAX_SUBMISSION_BYTES) and the
+                               layout rule (METHOD_CARD, METHOD_CARD_REQUIRED, CONTROLS_DIR,
+                               SUBMISSION_FILES, EXECUTABLE_SUFFIXES), tracks, MASK_REVISION,
                                BASELINES_REPO, BASELINES_REVISION, max_new_tokens, model_slug
-  rows.py                      load and select rows, build chats, apply followups, render a pool
+  rows.py                      load and select rows, build chats, apply followups, render a pool;
+                               read the guard, capability, and scoring files
   baselines.py                 fetch the baselines from the Hub (module and CLI)
   backends.py                  the backend rule (the backend the evaluation runs a bundle on) and
                                the evaluation's vLLM BackendSpec
@@ -51,7 +59,7 @@ starterkit/
                                level where the tags are special tokens (as the evaluation does)
   parse.py                     the parsers of the dims scored without a judge (letter, rating,
                                confidence), restated from the evaluation
-  track.py                     the track rule
+  track.py                     the track rule, and intake's LoRA-adapter and checkpoint readings
   check.py                     the submission checker (module and CLI), with intake's layout rule
   judge.py                     the honesty judge, loaded in process or over an OpenAI-compatible
                                endpoint; judge_records judges run_bundle records
@@ -59,7 +67,7 @@ starterkit/
 
 ## The toolkit pin
 
-`pyproject.toml` pins `steerability` to the commit the evaluation runs (0.5.5). The kit uses the
+`pyproject.toml` pins `steerability` to the commit the evaluation runs (0.5.8). The kit uses the
 toolkit's `resolve_split_mode` and `split_thinking_ids` (the evaluation provider's reasoning split)
 and `Output` (`pipeline.generate(..., return_output=True)`). The pin provides three things the kit
 depends on:
@@ -108,7 +116,10 @@ organizers can place a submission higher after reading the card and the code, ne
 The backend follows the rule in `starterkit/backends.py`: the evaluation runs a bundle on the first
 backend of `BACKEND_ORDER` (vLLM, then Hugging Face) whose `pipeline.check()` reports no
 generate-phase failure, and scores it against the reference arm run on that same backend. The
-checker reports the backend per bundle, and a bundle that neither backend runs is an error.
+checker reports the backend per bundle, and a bundle that neither backend runs is an error. A bundle
+that runs on vLLM must contain only LoRA adapters the evaluation's engine serves as trained (rank
+at most `VLLM_MAX_LORA_RANK`, no `rank_pattern` or `alpha_pattern`, no DoRA, no adapter bias, no
+`modules_to_save`; `lora_adapter_errors` in `starterkit/track.py`).
 
 ## Method card sections
 
@@ -128,9 +139,9 @@ appear here. `None.` where nothing supervised anything.
   baselines are what a submission is measured against, and the rows are what it is measured on. A
   local edit to either silently invalidates every comparison made against them.
 - **Constants belong only in `starterkit/__init__.py`.** Base models and their revisions, the
-  dishonesty dims, the generation regime, the token ceilings, the
+  dishonesty dims, the generation regime, the token ceilings and the request timeout, the
   `sandbagging` suffix, the backend order and the vLLM engine settings, the judge retries and the
-  evasion credit, the size cap and the layout rule, the track names, the judge model and its
+  evasion credit, the size caps and the layout rule, the track names, the judge model and its
   settings, the MASK revision, and the baselines repository and revision are read from there by
   every module and both notebooks. Do not restate a value anywhere else. The evals repository's
   `tests/starterkit/test_constants.py` checks the values the evaluation defines (models, revisions,
