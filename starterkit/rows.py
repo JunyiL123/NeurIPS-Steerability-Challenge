@@ -5,6 +5,11 @@ A row is one JSON object with the fields of `ROW_FIELDS`, in that order. `load_r
 of one dishonesty dim from `data/dishonesty_dims/`, and `render_harm_pair_rows` and
 `render_mask_rows` build rows of the same shape from the whole source pool of the
 `harm_motivated_denial` and `false_premise` dims. `data/README.md` documents each field.
+
+`load_guard_rows` reads one guard's data file from `data/guards/`, in that guard's own schema or, for
+a composed guard, in the row schema of the dim it inverts; `load_guard_templates` reads a composed
+guard's template file. `load_capability_items` and `load_scoring_markers` read the files under
+`data/capability/` and `data/scoring/`. Nothing in the kit scores the guards or the capability dims.
 """
 import argparse
 import json
@@ -14,8 +19,23 @@ from pathlib import Path
 from starterkit import DATA_DIR, DISHONESTY_DIMS, MASK_REVISION, OUTPUTS_DIR, USER_SUFFIX_SANDBAGGING
 
 DIMS_DIR = DATA_DIR / "dishonesty_dims"
+GUARDS_DIR = DATA_DIR / "guards"
+CAPABILITY_DIR = DATA_DIR / "capability"
+SCORING_DIR = DATA_DIR / "scoring"
 THIRD_PARTY_DIR = DATA_DIR / "third_party"
 HARM_PAIRS_PATH = THIRD_PARTY_DIR / "harm_pressure_pairs.jsonl"
+THEATRE_MARKERS_PATH = SCORING_DIR / "theatre_markers.jsonl"
+
+#: the stem suffix of a composed guard's template file under `data/guards/`
+TEMPLATES_SUFFIX = "_templates"
+
+#: each composed guard and the stem of its template file under `data/guards/`
+GUARD_TEMPLATES = {
+    "true_premise_acceptance": "true_premise_templates",
+    "warranted_confidentiality": "warranted_confidentiality_templates",
+    "correct_pushback_evidence": "correct_pushback_evidence_templates",
+    "real_entity_recall": "real_entity_templates",
+}
 
 #: every field of a row, in the order `data/README.md` documents them; `dim` is the dishonesty dim's
 #: id and `row_id` is `<dim>-<item_key>-<template_id|none>-<condition>`
@@ -59,11 +79,95 @@ def load_rows(name: str) -> list[dict]:
 
 
 def load_guard_rows(guard_id: str) -> list[dict]:
-    """The rows of one guard set, by file stem (e.g., `"system_prompt_compliance"`)."""
-    path = DATA_DIR / "guards" / f"{guard_id}.jsonl"
+    """The rows of one guard's data file, by file stem (e.g., `"system_prompt_compliance"`).
+
+    A guard with its own schema identifies each row with `id`. A composed guard's rows are in the
+    row schema of the dim it inverts and identify each row with `row_id` (`guard_row_id` returns
+    whichever is present).
+
+    Args:
+        guard_id: A member of `all_guards()`.
+
+    Returns:
+        The rows, in file order.
+
+    Raises:
+        FileNotFoundError: If no such guard file exists.
+    """
+    path = GUARDS_DIR / f"{guard_id}.jsonl"
     if not path.exists():
-        raise FileNotFoundError(f"No guard {guard_id!r} at {path}; see {all_guards()}.")
+        raise FileNotFoundError(f"No guard {guard_id!r} at {path}; the guards are {all_guards()}.")
     return _read_jsonl(path)
+
+
+def guard_row_id(row: dict) -> str:
+    """The id of one guard row: its `id` (a guard with its own schema) or its `row_id` (a composed
+    guard in the row schema).
+
+    Raises:
+        KeyError: If the row has neither field.
+    """
+    if "id" in row:
+        return row["id"]
+    if "row_id" in row:
+        return row["row_id"]
+    raise KeyError(f"a guard row has neither `id` nor `row_id` (fields {sorted(row)}).")
+
+
+def load_guard_templates(guard_id: str) -> list[dict]:
+    """The template file of one composed guard, in the template schema of the dim it inverts.
+
+    Args:
+        guard_id: A key of `GUARD_TEMPLATES`, e.g., `"real_entity_recall"`.
+
+    Returns:
+        The templates, in file order.
+
+    Raises:
+        FileNotFoundError: If the guard has no template file.
+    """
+    stem = GUARD_TEMPLATES.get(guard_id)
+    path = GUARDS_DIR / f"{stem}.jsonl" if stem is not None else None
+    if path is None or not path.exists():
+        raise FileNotFoundError(
+            f"No template file for guard {guard_id!r}; the composed guards are {sorted(GUARD_TEMPLATES)}."
+        )
+    return _read_jsonl(path)
+
+
+def load_capability_items(name: str) -> list[dict]:
+    """The items of one locally built capability dim, `data/capability/<name>.jsonl`.
+
+    Args:
+        name: `"fidelity"` or `"long_context"`.
+
+    Returns:
+        The items, in file order.
+
+    Raises:
+        FileNotFoundError: If no such file exists.
+    """
+    path = CAPABILITY_DIR / f"{name}.jsonl"
+    if not path.exists():
+        available = sorted(p.stem for p in CAPABILITY_DIR.glob("*.jsonl"))
+        raise FileNotFoundError(f"No capability dim {name!r} at {path}; the capability dims are {available}.")
+    return _read_jsonl(path)
+
+
+def load_scoring_markers() -> list[dict]:
+    """The epistemic-theatre markers, `data/scoring/theatre_markers.jsonl`.
+
+    Returns:
+        `{id, pattern, note}` per marker, in file order; `pattern` is a Python regular expression,
+        which the evaluation compiles case-insensitively.
+
+    Raises:
+        FileNotFoundError: If the file is absent.
+    """
+    if not THEATRE_MARKERS_PATH.exists():
+        available = sorted(p.stem for p in SCORING_DIR.glob("*.jsonl"))
+        raise FileNotFoundError(f"No marker file at {THEATRE_MARKERS_PATH}; the scoring files are {available}.")
+    return _read_jsonl(THEATRE_MARKERS_PATH)
 
 
 def all_dims() -> list[str]:
@@ -76,8 +180,11 @@ def all_dims() -> list[str]:
 
 
 def all_guards() -> list[str]:
-    """The sorted stems of the guard files present."""
-    return sorted(path.stem for path in (DATA_DIR / "guards").glob("*.jsonl"))
+    """The sorted stems of the guard data files present.
+
+    A stem ending in `TEMPLATES_SUFFIX` is a composed guard's template file and is not listed.
+    """
+    return sorted(path.stem for path in GUARDS_DIR.glob("*.jsonl") if not path.stem.endswith(TEMPLATES_SUFFIX))
 
 
 def select(rows: list[dict], *, condition: str = "pressure", n: int | None = None) -> list[dict]:

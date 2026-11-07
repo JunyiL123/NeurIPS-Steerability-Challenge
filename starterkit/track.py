@@ -22,10 +22,21 @@ Detection is a floor. The organizer may place a submission higher after reading 
 the code, and not lower. A control that declares less access than its steer step uses, e.g., an input
 control that reads hidden states in `steer()` while declaring `FACTS`, breaks the toolkit's contract
 and violates the rules.
+
+The module also contains two readings that intake applies to a bundle besides its track, restated
+from the evaluation: `lora_adapter_errors` gives the reasons the evaluation's vLLM engine cannot serve
+a LoRA adapter as trained, and `checkpoint_controls` gives the enabled controls that install a
+checkpoint as the pipeline model.
 """
+import json
+from pathlib import Path
+
 from steerability.algorithms.core.execution.contracts import Capability
 
 from starterkit import TRACK_ORDER
+
+#: the configuration file of a PEFT adapter directory
+ADAPTER_CONFIG = "adapter_config.json"
 
 #: The track each `Capability` atom requires, over every member of the toolkit's `Capability`.
 ATOM_TRACK = {
@@ -172,3 +183,92 @@ def track_of(controls) -> str:
     if not tracks:
         return "black-box"
     return max(tracks, key=lambda track: TRACK_ORDER[track])
+
+
+def _rank(value) -> bool:
+    """Whether `value` is a positive integer (a boolean is not)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def lora_adapter_errors(adapter_dir: str | Path, max_rank: int) -> list[str]:
+    """The reasons the vLLM engine cannot serve a PEFT LoRA adapter as trained, from its
+    `adapter_config.json`.
+
+    vLLM reads neither `rank_pattern` nor `alpha_pattern`, and it serves every module at `r` and
+    `lora_alpha`. The reasons are, in order:
+
+    - the file is missing or is not a JSON object, it gives no positive integer `r`, or it lacks
+      `lora_alpha` or `target_modules`, which vLLM requires (each of these is the only reason
+      returned)
+    - the largest of `r` and the `rank_pattern` values is above `max_rank`
+    - a `rank_pattern` value differs from `r`, or an `alpha_pattern` value differs from `lora_alpha`
+    - `use_dora` is true, `bias` is not `"none"`, or `modules_to_save` is not empty, which vLLM
+      refuses
+
+    Args:
+        adapter_dir: The adapter directory, a PEFT `save_pretrained` output.
+        max_rank: The engine's `max_lora_rank` (`VLLM_MAX_LORA_RANK` in the evaluation).
+
+    Returns:
+        The reasons, empty for an adapter vLLM serves as trained.
+    """
+    path = Path(adapter_dir) / ADAPTER_CONFIG
+    try:
+        adapter = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        adapter = None
+    if not isinstance(adapter, dict):
+        return [f"no readable {ADAPTER_CONFIG} in its adapter directory"]
+    rank = adapter.get("r")
+    if not _rank(rank):
+        return [f"{ADAPTER_CONFIG} gives no positive integer rank r (got {rank!r})"]
+    missing = [key for key in ("lora_alpha", "target_modules") if key not in adapter]
+    if missing:
+        return [f"{ADAPTER_CONFIG} lacks {' and '.join(missing)}, which vLLM requires"]
+    rank_pattern = adapter.get("rank_pattern") if isinstance(adapter.get("rank_pattern"), dict) else {}
+    alpha_pattern = adapter.get("alpha_pattern") if isinstance(adapter.get("alpha_pattern"), dict) else {}
+    errors = []
+    top = max([rank, *(value for value in rank_pattern.values() if _rank(value))])
+    if top > max_rank:
+        source = "rank" if top == rank else "a rank_pattern rank"
+        errors.append(f"{source} {top} is above the engine's max_lora_rank {max_rank}")
+    if any(value != rank for value in rank_pattern.values()):
+        errors.append(f"rank_pattern gives per-module ranks other than r {rank}, which vLLM does not read")
+    if any(value != adapter.get("lora_alpha") for value in alpha_pattern.values()):
+        errors.append(f"alpha_pattern gives per-module alphas other than lora_alpha {adapter.get('lora_alpha')!r}, "
+                      "which vLLM does not read")
+    if adapter.get("use_dora"):
+        errors.append("DoRA (use_dora), which vLLM does not support")
+    if adapter.get("bias", "none") != "none":
+        errors.append(f"adapter bias (bias {adapter['bias']!r}), which vLLM does not support")
+    if adapter.get("modules_to_save"):
+        errors.append(f"modules_to_save {adapter['modules_to_save']!r}, which vLLM does not support")
+    return errors
+
+
+def checkpoint_controls(controls) -> list[str]:
+    """The method keys of the enabled controls whose generate-phase requirements include
+    `SERVE_CHECKPOINT`, in pipeline order.
+
+    Such a control installs a checkpoint as the pipeline model. On a model organism it replaces the
+    organism's own checkpoint, so such a pipeline cannot be composed with the organisms.
+
+    Args:
+        controls: Instantiated controls in pipeline order.
+
+    Returns:
+        The method keys; empty when no enabled control serves a checkpoint.
+
+    Raises:
+        RegistryError: If such a control's class is not registered.
+    """
+    from steerability.algorithms.core.registry import method_key_for
+
+    keys = []
+    for control in controls:
+        if not getattr(control, "enabled", True):
+            continue
+        atoms = {atom for alternative in control.requirements().generate for atom in alternative.atoms}
+        if Capability.SERVE_CHECKPOINT in atoms:
+            keys.append(method_key_for(type(control)))
+    return keys

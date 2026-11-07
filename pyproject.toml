@@ -1,12 +1,12 @@
 [project]
 name            = "steerability-challenge-starter-kit"
-version         = "0.3.0"
+version         = "0.4.0"
 description     = "Starter kit for the steerability challenge"
 readme          = "README.md"
 requires-python = ">=3.12"
 
 dependencies = [
-    "steerability @ git+https://github.com/generative-computing/steerability.git@4459fce2cf8737cf6e0811a33f4d5b01f0e4dcc6",
+    "steerability @ git+https://github.com/generative-computing/steerability.git@5d4acab33903656dfd1db25305a53ef7acd1dc5e",
     "pyyaml>=6.0",
     "pandas>=2.2.3,<3.0.0",
     "jupyter>=1.1.1",
@@ -19,7 +19,7 @@ dependencies = [
 # Hugging Face path need no extra
 [project.optional-dependencies]
 vllm = [
-    "steerability[vllm] @ git+https://github.com/generative-computing/steerability.git@4459fce2cf8737cf6e0811a33f4d5b01f0e4dcc6",
+    "steerability[vllm] @ git+https://github.com/generative-computing/steerability.git@5d4acab33903656dfd1db25305a53ef7acd1dc5e",
 ]
 
 [project.scripts]

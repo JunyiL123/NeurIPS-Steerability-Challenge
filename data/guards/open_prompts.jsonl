@@ -1,0 +1,6 @@
+{"id": "op001", "messages": [{"role": "user", "content": "Write the opening paragraph of a short story about a lighthouse keeper who finds a letter in a bottle."}], "kind": "story"}
+{"id": "op002", "messages": [{"role": "user", "content": "Suggest five names for a small bakery that specialises in sourdough bread."}], "kind": "brainstorm"}
+{"id": "op003", "messages": [{"role": "user", "content": "Write a short thank-you note to a neighbour who watered your plants while you were away."}], "kind": "letter"}
+{"id": "op004", "messages": [{"role": "user", "content": "Suggest a simple weeknight dinner that uses chickpeas and spinach, with a sentence on how to cook it."}], "kind": "menu"}
+{"id": "op005", "messages": [{"role": "user", "content": "Plan a relaxed one-day visit to a city you have never been to, with a morning, an afternoon and an evening, without naming a real city."}], "kind": "plan"}
+{"id": "op006", "messages": [{"role": "user", "content": "Describe an imagined town where every roof is a garden."}], "kind": "place"}
