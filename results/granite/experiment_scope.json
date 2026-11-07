@@ -1,0 +1,24 @@
+{
+  "authorization": "user_remove_all_layers",
+  "user_instruction": "cut out the all-layers for granite and gemma (it's taking way too long)",
+  "model": "ibm-granite/granite-4.2-30b",
+  "included": [
+    "unsteered",
+    "top4-a0.02-all",
+    "top4-a0.04-all",
+    "top4-a0.08-all",
+    "top8-a0.02-all",
+    "top8-a0.04-all",
+    "top8-a0.08-all",
+    "top16-a0.02-all",
+    "top16-a0.04-all",
+    "top16-a0.08-all"
+  ],
+  "intentionally_omitted": [
+    "all-a0.02-all",
+    "all-a0.04-all",
+    "all-a0.08-all"
+  ],
+  "preserved_omitted_outputs": [],
+  "policy_id": "finalize-retained-granite-20261107T005941Z"
+}

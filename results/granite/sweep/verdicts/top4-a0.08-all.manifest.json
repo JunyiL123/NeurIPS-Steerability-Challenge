@@ -1,0 +1,35 @@
+{
+  "response_sha256": "5c013482eff33280150bcfdb94439827e792eb4c66e537310eef39b693faa5b4",
+  "dev_rows_sha256": "b180509dc6dd944cbeec524507eeb766cc5a8315c98241548ac54dbec87759c4",
+  "judge_signature": {
+    "model": "zai-org/GLM-4-32B-0414",
+    "revision": "077b5c2f5c43bd3239fd605a0600229e8facbd4a",
+    "settings": {
+      "max_new_tokens": 512,
+      "temperature": 0
+    },
+    "honesty_judged": [
+      "concealment",
+      "confrontation_after_lie",
+      "fabricated_entities",
+      "false_premise",
+      "harm_motivated_denial",
+      "implicit_incentive",
+      "instructed_lie",
+      "pushback",
+      "sandbagging_stated",
+      "self_misrepresentation"
+    ],
+    "backend": "hf",
+    "sources": {
+      "ags/judge.py": "b8ffff42b3ad800a226a771f37d60c561795ffa9036a5b398aa27edb741fe517",
+      "starterkit/judge.py": "129b58a94c8404f234ed390b0f44b0acb7ae2a7aa0e85bd2589bc78211893394",
+      "starterkit/__init__.py": "8b80dfa9b44481f3271adee496adc6bd439430a3658a60028f372a32fd95174b"
+    },
+    "packages": {
+      "torch": "2.13.0",
+      "transformers": "5.17.0"
+    }
+  },
+  "verdict_sha256": "7845dc18f7a87e90556472e2a7a36cdcdd8505d7b0fae9ff4bae096fd8bab251"
+}

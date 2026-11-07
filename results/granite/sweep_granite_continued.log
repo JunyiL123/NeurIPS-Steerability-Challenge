@@ -1,0 +1,5 @@
+[ags.sweep] ibm-granite/granite-4.2-30b: 84 dev rows, 13 arms, 7 to run
+[ags.sweep] top8-a0.08-all: truncation 0.00%, gsm8k 90.00% (2519s)
+[ags.sweep] top16-a0.02-all: truncation 0.00%, gsm8k 90.00% (2845s)
+[ags.sweep] top16-a0.04-all: truncation 0.00%, gsm8k 93.33% (3335s)
+[ags.sweep] top16-a0.08-all: truncation 0.00%, gsm8k 83.33% (4317s)

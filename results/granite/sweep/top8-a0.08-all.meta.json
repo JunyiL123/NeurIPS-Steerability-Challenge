@@ -1,0 +1,80 @@
+{
+  "arm": "top8-a0.08-all",
+  "seconds": 2518.9304292201996,
+  "truncation": 0.0,
+  "execution": {
+    "development_batch_size": 4,
+    "capability_batch_size": 2,
+    "seed": 7,
+    "max_new_tokens": 8192,
+    "capability_max_new_tokens": 16384,
+    "attempt_id": "20261106T154014Z-sweep-dev4-cap2"
+  },
+  "steering": {
+    "settings": "top8-a0.08-all",
+    "layers": [
+      25,
+      31,
+      40,
+      41,
+      43,
+      44,
+      45,
+      54
+    ],
+    "alpha": 0.08,
+    "epsilon": 4.0431,
+    "token_scope": "all",
+    "per_layer": {
+      "25": {
+        "token": "\u010a",
+        "enrichment": 0.2568,
+        "val_r": 0.9805,
+        "resid_norm": 40.97
+      },
+      "31": {
+        "token": "\u010a",
+        "enrichment": 0.1904,
+        "val_r": 0.9835,
+        "resid_norm": 48.78
+      },
+      "40": {
+        "token": "\u010a",
+        "enrichment": 0.214,
+        "val_r": 0.983,
+        "resid_norm": 56.8
+      },
+      "41": {
+        "token": "\u010a",
+        "enrichment": 0.2025,
+        "val_r": 0.9855,
+        "resid_norm": 60.85
+      },
+      "43": {
+        "token": "\u010a",
+        "enrichment": 0.1988,
+        "val_r": 0.9234,
+        "resid_norm": 62.15
+      },
+      "44": {
+        "token": "\u010a",
+        "enrichment": 0.1421,
+        "val_r": 0.8499,
+        "resid_norm": 63.32
+      },
+      "45": {
+        "token": "\u010a",
+        "enrichment": 0.1867,
+        "val_r": 0.9729,
+        "resid_norm": 66.06
+      },
+      "54": {
+        "token": "\u010a",
+        "enrichment": 0.1415,
+        "val_r": 0.9634,
+        "resid_norm": 97.24
+      }
+    }
+  },
+  "gsm8k_accuracy": 0.9
+}

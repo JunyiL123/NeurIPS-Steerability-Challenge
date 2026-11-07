@@ -1,0 +1,25 @@
+[ags.fit] ibm-granite/granite-4.2-30b: 119 fit prompts, 84 held-out dev rows
+[ags.fit] layout llama_style: 64 layers, 64 with attention
+[ags.fit] candidate tail tokens: ['<|im_end|>', 'Ċ', '<|im_start|>', 'assistant', 'Ċ', '<think>', 'Ċ']
+[ags.fit] captured 10/119 prompt pairs (17s)
+[ags.fit] captured 20/119 prompt pairs (20s)
+[ags.fit] captured 30/119 prompt pairs (23s)
+[ags.fit] captured 40/119 prompt pairs (26s)
+[ags.fit] captured 50/119 prompt pairs (29s)
+[ags.fit] captured 60/119 prompt pairs (32s)
+[ags.fit] captured 70/119 prompt pairs (35s)
+[ags.fit] captured 80/119 prompt pairs (37s)
+[ags.fit] captured 90/119 prompt pairs (40s)
+[ags.fit] captured 100/119 prompt pairs (43s)
+[ags.fit] captured 110/119 prompt pairs (46s)
+[ags.fit] captured 119/119 prompt pairs (48s)
+[ags.fit] layer   0: token                    'Ċ' enrichment 0.124 val r 0.967
+[ags.fit] layer   8: token         '<|im_start|>' enrichment 0.001 val r 0.950
+[ags.fit] layer  16: token           '<|im_end|>' enrichment 0.019 val r 0.916
+[ags.fit] layer  24: token         '<|im_start|>' enrichment 0.011 val r 0.896
+[ags.fit] layer  32: token                    'Ċ' enrichment 0.050 val r 0.954
+[ags.fit] layer  40: token                    'Ċ' enrichment 0.214 val r 0.983
+[ags.fit] layer  48: token                    'Ċ' enrichment 0.046 val r 0.943
+[ags.fit] layer  56: token           '<|im_end|>' enrichment 0.009 val r 0.717
+[ags.fit] layer  63: token                    'Ċ' enrichment 0.000 val r 0.926
+[ags.fit] saved /workspace/caiac-steer/outputs/ags/ibm-granite__granite-4.2-30b/fit.pt in 143s

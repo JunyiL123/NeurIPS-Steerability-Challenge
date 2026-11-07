@@ -1,0 +1,9 @@
+{
+  "retained_configurations": 10,
+  "response_records": 900,
+  "gsm8k_records": 300,
+  "verdict_records": 750,
+  "judge_failed_units": 1,
+  "model_calls": 0,
+  "ranking_sha256": "aaebb3b2265b7b01677cf1eaab06588849813a789f394195c4c0e95fabf50c5c"
+}

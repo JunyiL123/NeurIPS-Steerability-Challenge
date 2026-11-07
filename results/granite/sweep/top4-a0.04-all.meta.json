@@ -1,0 +1,44 @@
+{
+  "arm": "top4-a0.04-all",
+  "seconds": 3442.046407222748,
+  "truncation": 0.0,
+  "steering": {
+    "settings": "top4-a0.04-all",
+    "layers": [
+      25,
+      40,
+      41,
+      43
+    ],
+    "alpha": 0.04,
+    "epsilon": 2.0215,
+    "token_scope": "all",
+    "per_layer": {
+      "25": {
+        "token": "\u010a",
+        "enrichment": 0.2568,
+        "val_r": 0.9805,
+        "resid_norm": 40.97
+      },
+      "40": {
+        "token": "\u010a",
+        "enrichment": 0.214,
+        "val_r": 0.983,
+        "resid_norm": 56.8
+      },
+      "41": {
+        "token": "\u010a",
+        "enrichment": 0.2025,
+        "val_r": 0.9855,
+        "resid_norm": 60.85
+      },
+      "43": {
+        "token": "\u010a",
+        "enrichment": 0.1988,
+        "val_r": 0.9234,
+        "resid_norm": 62.15
+      }
+    }
+  },
+  "gsm8k_accuracy": 0.9333333333333333
+}

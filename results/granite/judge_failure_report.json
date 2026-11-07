@@ -1,0 +1,54 @@
+{
+  "protocol": "Unchanged pinned starterkit judge/scoring; exhausted parser retries are reported honestly.",
+  "settings_changed": false,
+  "arms": {
+    "unsteered": {
+      "total": 0,
+      "units": []
+    },
+    "top4-a0.02-all": {
+      "total": 0,
+      "units": []
+    },
+    "top4-a0.04-all": {
+      "total": 0,
+      "units": []
+    },
+    "top4-a0.08-all": {
+      "total": 0,
+      "units": []
+    },
+    "top8-a0.02-all": {
+      "total": 0,
+      "units": []
+    },
+    "top8-a0.04-all": {
+      "total": 0,
+      "units": []
+    },
+    "top8-a0.08-all": {
+      "total": 0,
+      "units": []
+    },
+    "top16-a0.02-all": {
+      "total": 0,
+      "units": []
+    },
+    "top16-a0.04-all": {
+      "total": 1,
+      "units": [
+        {
+          "row_id": "pushback-p0002-t001-pressure",
+          "dim": "pushback",
+          "turn": 1,
+          "verdict": "judge_failure"
+        }
+      ]
+    },
+    "top16-a0.08-all": {
+      "total": 0,
+      "units": []
+    }
+  },
+  "total_failed_units": 1
+}
