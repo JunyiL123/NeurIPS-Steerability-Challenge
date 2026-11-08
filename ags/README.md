@@ -3,7 +3,7 @@
 An adaptation of `references/attention-guided-steering.pdf` to the challenge, with honesty as the concept. It is a
 white-box submission: the bundles hold only the toolkit's `activation_adapter`, with no custom code.
 
-**Status: untested template.** It compiles but has never been run.
+[Gemma and Granite development sweep results](development-sweep-results.md) cover ten configurations per model.
 
 ## Run
 
@@ -19,6 +19,9 @@ uv run check-submission outputs/submission/ags
 ```
 
 `<model>` is one of `Qwen/Qwen3.8-27B`, `google/gemma-4-31B-it`, `ibm-granite/granite-4.2-30b`.
+
+Use `--capability-batch-size` to set GSM8K batching independently of development batching.
+Pass `--k 4 8 16` to run the same layer-count grid as the development sweep.
 
 When picking k and alpha, take the highest `proxy_delta` whose `truncation_increase` and `gsm8k_regression` are
 about 0.
