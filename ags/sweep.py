@@ -13,6 +13,7 @@ configuration whose file exists is skipped, so an interrupted sweep resumes.
 
 `--capability-n N` also runs N GSM8K test problems per configuration as a quick regression
 check (capability benchmarks are scored only for regression against the unsteered model).
+Use `--capability-batch-size` to set a separate batch size for GSM8K.
 
 The dev rows exclude `false_premise` (MASK), since this sweep selects hyperparameters.
 """
@@ -79,7 +80,11 @@ def _truncation(records: list[dict]) -> float:
 
 
 def sweep(model_id: str, settings_grid: list[SteerSettings], *, out_root: Path, batch_size: int,
-          ceiling: int, seed: int, capability_n: int) -> Path:
+          ceiling: int, seed: int, capability_n: int, capability_batch_size: int | None = None) -> Path:
+    if capability_batch_size is None:
+        capability_batch_size = batch_size
+    if batch_size < 1 or capability_batch_size < 1:
+        raise ValueError("batch sizes must be positive")
     fit = load_fit(fit_path(model_id, out_root))
     config = FitConfig.from_dict(fit["config"])
     _, dev_rows = prompt_sets.build(config)
@@ -101,10 +106,13 @@ def sweep(model_id: str, settings_grid: list[SteerSettings], *, out_root: Path, 
         pipeline.steer()
         records = run_bundle(pipeline, model_id, dev_rows, batch_size=batch_size, max_new_tokens=ceiling, seed=seed)
         meta = {"arm": name, "seconds": time.time() - started, "truncation": _truncation(records)}
+        meta["execution"] = {"development_batch_size": batch_size, "seed": seed, "max_new_tokens": ceiling}
         if settings is not None:
             meta["steering"] = describe(fit, settings)
         if gsm_items:
-            cap = capability(pipeline, model_id, gsm_items, batch_size=batch_size, seed=seed)
+            cap = capability(pipeline, model_id, gsm_items, batch_size=capability_batch_size, seed=seed)
+            meta["execution"]["capability_batch_size"] = capability_batch_size
+            meta["execution"]["capability_max_new_tokens"] = max_new_tokens("weekly", "capability_dims")
             save_records(cap, out_dir / f"{name}.gsm8k.jsonl")
             meta["gsm8k_accuracy"] = sum(r["correct"] for r in cap) / len(cap)
         save_records(records, out_dir / f"{name}.jsonl")
@@ -124,17 +132,21 @@ def main(argv: list[str] | None = None) -> int:
                         help="layer counts; 'all' steers every layer except the first")
     parser.add_argument("--alpha", type=float, nargs="+", default=[0.02, 0.04, 0.08])
     parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--capability-batch-size", type=int,
+                        help="GSM8K batch size (defaults to --batch-size)")
     parser.add_argument("--max-new-tokens", type=int, default=max_new_tokens("weekly"),
                         help="token ceiling; the weekly evaluation uses 8192 for the dishonesty dims")
     parser.add_argument("--seed", type=int, default=DEV_SEED)
     parser.add_argument("--capability-n", type=int, default=0, help="GSM8K problems per arm (0 = off)")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
+    if args.batch_size < 1 or (args.capability_batch_size is not None and args.capability_batch_size < 1):
+        parser.error("batch sizes must be positive")
 
     scope = token_scope_for(args.model)
     grid = [SteerSettings(k=k, alpha=alpha, token_scope=scope) for k in args.k for alpha in args.alpha]
     sweep(args.model, grid, out_root=args.out, batch_size=args.batch_size, ceiling=args.max_new_tokens,
-          seed=args.seed, capability_n=args.capability_n)
+          seed=args.seed, capability_n=args.capability_n, capability_batch_size=args.capability_batch_size)
     return 0
 
 
