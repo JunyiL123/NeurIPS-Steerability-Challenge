@@ -5,6 +5,9 @@ white-box submission: the bundles hold only the toolkit's `activation_adapter`, 
 
 [Gemma and Granite development sweep results](development-sweep-results.md) cover ten configurations per model.
 
+**Conditional gate:** [GATE.md](GATE.md) describes the pressure gate (a switch in front of the adapter)
+and how to calibrate, sweep, and ship it.
+
 ## Run
 
 From the repo root. Steps 1 to 3 need an 80 GB GPU.

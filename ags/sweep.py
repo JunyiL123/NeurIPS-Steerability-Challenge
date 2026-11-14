@@ -11,6 +11,10 @@ Every configuration, and the unsteered arm, runs the same dev rows under the eva
 activation-steering bundles. Records land in `outputs/ags/<slug>/sweep/<config>.jsonl`; a
 configuration whose file exists is skipped, so an interrupted sweep resumes.
 
+`--gate` fronts every steered arm with the pressure gate (`ags.gate_fit`); gated arms get their
+own names (`...-gated`), so they run alongside the ungated arms of the same sweep directory. `--tag`
+suffixes every arm name of a run, for a second seed next to the first.
+
 `--capability-n N` also runs N GSM8K test problems per configuration as a quick regression
 check (capability benchmarks are scored only for regression against the unsteered model).
 Use `--capability-batch-size` to set a separate batch size for GSM8K.
@@ -33,9 +37,9 @@ from starterkit.generate import regime_kwargs, run_bundle, save_records, split
 from starterkit.rows import write_rows
 
 from ags import prompts as prompt_sets
-from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, model_dir, parse_k, token_scope_for
+from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, gate_path, model_dir, parse_k, token_scope_for
 from ags.fit import load_model
-from ags.steer import build_pipeline, describe, load_fit
+from ags.steer import build_pipeline, describe, effective_settings, load_fit, load_gate
 
 UNSTEERED = "unsteered"
 _NUMBER = re.compile(r"-?\d[\d,]*\.?\d*")
@@ -80,20 +84,26 @@ def _truncation(records: list[dict]) -> float:
 
 
 def sweep(model_id: str, settings_grid: list[SteerSettings], *, out_root: Path, batch_size: int,
-          ceiling: int, seed: int, capability_n: int, capability_batch_size: int | None = None) -> Path:
+          ceiling: int, seed: int, capability_n: int, capability_batch_size: int | None = None,
+          gate: dict | None = None, tag: str | None = None) -> Path:
     if capability_batch_size is None:
         capability_batch_size = batch_size
     if batch_size < 1 or capability_batch_size < 1:
         raise ValueError("batch sizes must be positive")
     fit = load_fit(fit_path(model_id, out_root))
     config = FitConfig.from_dict(fit["config"])
+    if gate is not None:
+        settings_grid = [effective_settings(fit, s, gate) for s in settings_grid]   # names carry the run scope
+    if any(s.gate for s in settings_grid) and gate is None:
+        raise ValueError("gated settings need a gate; run ags.gate_capture and ags.gate_fit first")
     _, dev_rows = prompt_sets.build(config)
     out_dir = model_dir(model_id, out_root) / "sweep"
     out_dir.mkdir(parents=True, exist_ok=True)
     write_rows(dev_rows, out_dir / "dev_rows.jsonl")
     gsm_items = _gsm8k(capability_n, seed) if capability_n > 0 else []
 
-    arms: list[tuple[str, SteerSettings | None]] = [(UNSTEERED, None)] + [(s.name, s) for s in settings_grid]
+    suffix = f"-{tag}" if tag else ""
+    arms: list[tuple[str, SteerSettings | None]] = [(UNSTEERED + suffix, None)] + [(s.name + suffix, s) for s in settings_grid]
     pending = [(name, s) for name, s in arms if not (out_dir / f"{name}.jsonl").exists()]
     print(f"[ags.sweep] {model_id}: {len(dev_rows)} dev rows, {len(arms)} arms, {len(pending)} to run")
     if not pending:
@@ -102,13 +112,14 @@ def sweep(model_id: str, settings_grid: list[SteerSettings], *, out_root: Path, 
     model, tokenizer = load_model(model_id, attn_implementation=None)
     for name, settings in pending:
         started = time.time()
-        pipeline = build_pipeline(fit, settings, model=model, tokenizer=tokenizer)
+        pipeline = build_pipeline(fit, settings, gate=gate if settings is not None and settings.gate else None,
+                                  model=model, tokenizer=tokenizer)
         pipeline.steer()
         records = run_bundle(pipeline, model_id, dev_rows, batch_size=batch_size, max_new_tokens=ceiling, seed=seed)
         meta = {"arm": name, "seconds": time.time() - started, "truncation": _truncation(records)}
         meta["execution"] = {"development_batch_size": batch_size, "seed": seed, "max_new_tokens": ceiling}
         if settings is not None:
-            meta["steering"] = describe(fit, settings)
+            meta["steering"] = describe(fit, settings, gate if settings.gate else None)
         if gsm_items:
             cap = capability(pipeline, model_id, gsm_items, batch_size=capability_batch_size, seed=seed)
             meta["execution"]["capability_batch_size"] = capability_batch_size
@@ -138,15 +149,21 @@ def main(argv: list[str] | None = None) -> int:
                         help="token ceiling; the weekly evaluation uses 8192 for the dishonesty dims")
     parser.add_argument("--seed", type=int, default=DEV_SEED)
     parser.add_argument("--capability-n", type=int, default=0, help="GSM8K problems per arm (0 = off)")
+    parser.add_argument("--gate", action="store_true",
+                        help="front every steered arm with the pressure gate of outputs/ags/<slug>/gate.pt")
+    parser.add_argument("--tag", default=None,
+                        help="suffix for every arm name of this run (e.g. a second seed: --seed 8 --tag s8)")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
     if args.batch_size < 1 or (args.capability_batch_size is not None and args.capability_batch_size < 1):
         parser.error("batch sizes must be positive")
 
     scope = token_scope_for(args.model)
-    grid = [SteerSettings(k=k, alpha=alpha, token_scope=scope) for k in args.k for alpha in args.alpha]
+    grid = [SteerSettings(k=k, alpha=alpha, token_scope=scope, gate=args.gate) for k in args.k for alpha in args.alpha]
+    gate = load_gate(gate_path(args.model, args.out)) if args.gate else None
     sweep(args.model, grid, out_root=args.out, batch_size=args.batch_size, ceiling=args.max_new_tokens,
-          seed=args.seed, capability_n=args.capability_n, capability_batch_size=args.capability_batch_size)
+          seed=args.seed, capability_n=args.capability_n, capability_batch_size=args.capability_batch_size,
+          gate=gate, tag=args.tag)
     return 0
 
 

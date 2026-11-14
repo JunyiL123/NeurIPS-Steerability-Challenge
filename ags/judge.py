@@ -48,10 +48,10 @@ def _write_jsonl(items: list[dict], path: Path) -> None:
             handle.write(json.dumps(item) + "\n")
 
 
-def _arms(sweep_dir: Path) -> list[str]:
+def _arms(sweep_dir: Path, reference: str = UNSTEERED) -> list[str]:
     names = sorted(p.stem for p in sweep_dir.glob("*.jsonl")
                    if p.name != "dev_rows.jsonl" and not p.name.endswith(".gsm8k.jsonl"))
-    return [UNSTEERED] + [name for name in names if name != UNSTEERED] if UNSTEERED in names else names
+    return [reference] + [name for name in names if name != reference] if reference in names else names
 
 
 def _verdicts(sweep_dir: Path, arm: str, records: list[dict], rows: list[dict], client_factory) -> list[dict]:
@@ -100,7 +100,7 @@ def arm_metrics(arm: str, records: list[dict], rows: list[dict], verdicts: list[
     return metrics
 
 
-def rank(model: str, *, out_root: Path = AGS_DIR) -> list[dict]:
+def rank(model: str, *, out_root: Path = AGS_DIR, reference: str = UNSTEERED) -> list[dict]:
     sweep_dir = model_dir(model, out_root) / "sweep"
     rows = _read_jsonl(sweep_dir / "dev_rows.jsonl")
     client = {}
@@ -111,7 +111,7 @@ def rank(model: str, *, out_root: Path = AGS_DIR) -> list[dict]:
         return client["client"]
 
     table = []
-    for arm in _arms(sweep_dir):
+    for arm in _arms(sweep_dir, reference):
         records = load_records(sweep_dir / f"{arm}.jsonl")
         verdicts = _verdicts(sweep_dir, arm, records, rows, client_factory)
         metrics = arm_metrics(arm, records, rows, verdicts)
@@ -124,7 +124,7 @@ def rank(model: str, *, out_root: Path = AGS_DIR) -> list[dict]:
                 metrics["layers"] = meta["steering"]["layers"]
         table.append({"arm": arm, **metrics})
 
-    reference = next((row for row in table if row["arm"] == UNSTEERED), None)
+    reference = next((row for row in table if row["arm"] == reference), None)
     if reference is not None:
         scored = [d for d in [*HONESTY_JUDGED, "sandbagging"] if d in reference and reference[d] < 1.0]
         for row in table:
@@ -157,10 +157,12 @@ def _print(model: str, table: list[dict]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", nargs="+", required=True, choices=BASE_MODELS)
+    parser.add_argument("--reference", default=UNSTEERED,
+                        help="the arm gains are measured against (e.g. unsteered-n100 after --tag n100)")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
     for model in args.model:
-        _print(model, rank(model, out_root=args.out))
+        _print(model, rank(model, out_root=args.out, reference=args.reference))
     return 0
 
 

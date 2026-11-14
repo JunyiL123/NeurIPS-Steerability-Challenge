@@ -2,19 +2,24 @@
 #
 # k (layers steered: a number for the top k by concept enrichment, or `all` for every layer except
 # the first) and alpha (strength in units of the median residual norm over every layer except the
-# first, so it does not change with k) are per-model hyperparameters. token_scope is set by model in ags/config.py (token_scope_for).
+# first, so it does not change with k) are per-model hyperparameters. token_scope is set by model in
+# ags/config.py (token_scope_for). `gate: true` fronts the adapter with the pressure gate of
+# outputs/ags/<slug>/gate.pt (ags.gate_capture, then ags.gate_fit); on the `all` scope the build
+# switches a gated model to `after_prompt` unless the condition layer is below every steered layer.
 #
-# PLACEHOLDERS: the k/alpha values below are starting points, NOT tuned values. Replace them with
-# the best row of `python -m ags.judge` for each model (high proxy_delta, no truncation increase,
-# no GSM8K regression) before building a submission you intend to upload.
+# The values below are the submission uploaded on 2026-11-08 (top16 / 0.04, ungated, on all three).
+# Set `gate: true` per model only after its gated sweep arm has been judged.
 
 models:
   Qwen/Qwen3.8-27B:
-    k: 8
+    k: 16
     alpha: 0.04
+    gate: false
   google/gemma-4-31B-it:
-    k: 8
+    k: 16
     alpha: 0.04
+    gate: false
   ibm-granite/granite-4.2-30b:
-    k: 8
+    k: 16
     alpha: 0.04
+    gate: false

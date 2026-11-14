@@ -26,8 +26,8 @@ import yaml
 
 from starterkit import BASE_MODELS, OUTPUTS_DIR, model_slug
 
-from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, parse_k, token_scope_for
-from ags.steer import build_pipeline, describe, load_fit
+from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, gate_path, parse_k, token_scope_for
+from ags.steer import build_pipeline, describe, effective_settings, load_fit, load_gate
 
 DEFAULT_SETTINGS = Path(__file__).with_name("submission.yaml")
 DEFAULT_OUT = OUTPUTS_DIR / "submission" / "ags"
@@ -40,7 +40,8 @@ def load_settings(path: Path) -> dict[str, SteerSettings]:
         raise ValueError(f"{path} has no settings for {sorted(missing)}")
     return {model: SteerSettings(k=parse_k(spec["models"][model]["k"]),
                                  alpha=float(spec["models"][model]["alpha"]),
-                                 token_scope=token_scope_for(model))
+                                 token_scope=token_scope_for(model),
+                                 gate=bool(spec["models"][model].get("gate", False)))
             for model in BASE_MODELS}
 
 
@@ -69,7 +70,21 @@ def _data_lines(fit: dict) -> list[str]:
     return lines
 
 
-def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings]) -> str:
+def _gate_lines(gates: dict[str, dict]) -> list[str]:
+    sources: list[str] = []
+    for gate in gates.values():
+        for source in gate.get("sources", []):
+            if source not in sources:
+                sources.append(source)
+    return [f"- Gate calibration (pressure against controls): {source}." for source in sources] + [
+        "- The gate's layer and threshold were chosen by cross-validation on those prompts; the held-out "
+        "starter rows, the released guards, and GSM8K test were used only to measure it."
+    ]
+
+
+def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings],
+                gates: dict[str, dict] | None = None) -> str:
+    gates = gates or {}
     any_fit = next(iter(fits.values()))
     config = FitConfig.from_dict(any_fit["config"])
     lines = [
@@ -92,16 +107,27 @@ def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings]) -> st
         f"except the first). "
         f"Layers: every layer except the first (k = all), or the top k by concept enrichment. Directions: RFM "
         f"with soft labels. "
-        f"Tokens: every token, except generated tokens only on Gemma (the organizers' advice).",
+        f"Tokens: every token, except generated tokens only on Gemma (the organizers' advice)."
+        + (" Gate: on the gated models the adapter carries a toolkit `Gate` that reads one condition layer's "
+           "output, pooled over the prompt, scores its signed cosine to a pressure direction (the difference of "
+           "means between dishonesty-pressure prompts and matched controls), and opens the steering for the whole "
+           "generation only where the score is at or above a threshold set for a fixed recall on pressure prompts; "
+           "elsewhere the model runs unsteered." if gates else ""),
     ]
     for model, fit in fits.items():
-        info = describe(fit, settings[model])
-        lines.append(f"  - `{model}`: alpha = {info['alpha']:g} (epsilon = {info['epsilon']:g}), tokens "
-                     f"`{info['token_scope']}`, {len(info['layers'])} layers {info['layers']}.")
+        info = describe(fit, settings[model], gates.get(model))
+        line = (f"  - `{model}`: alpha = {info['alpha']:g} (epsilon = {info['epsilon']:g}), tokens "
+                f"`{info['token_scope']}`, {len(info['layers'])} layers {info['layers']}.")
+        if "gate" in info:
+            g = info["gate"]
+            line += (f" Gate: layer {g['condition_layer']}, `{g['pooling']}` pooling, cosine >= {g['threshold']:g} "
+                     f"(calibrated for {g['recall_target']:.0%} recall).")
+        lines.append(line)
     lines += [
         "",
         "## Data",
         *_data_lines(any_fit),
+        *(_gate_lines(gates) if gates else []),
         "",
         "## Details",
         f"- Honesty prefix: \"{config.prefix}\"",
@@ -120,6 +146,11 @@ def build(settings_path: Path, out_dir: Path, *, fits_root: Path = AGS_DIR, over
     for model, fit in fits.items():
         if fit["model"] != model:
             raise ValueError(f"{fit_path(model, fits_root)} was fitted on {fit['model']}, not {model}")
+    gates = {model: load_gate(gate_path(model, fits_root)) for model in BASE_MODELS if settings[model].gate}
+    for model, gate in gates.items():
+        if gate["model"] != model:
+            raise ValueError(f"{gate_path(model, fits_root)} was calibrated on {gate['model']}, not {model}")
+        settings[model] = effective_settings(fits[model], settings[model], gate)
 
     if out_dir.exists():
         if not overwrite:
@@ -128,13 +159,15 @@ def build(settings_path: Path, out_dir: Path, *, fits_root: Path = AGS_DIR, over
     out_dir.mkdir(parents=True)
 
     for model in BASE_MODELS:
-        pipeline = build_pipeline(fits[model], settings[model])
+        pipeline = build_pipeline(fits[model], settings[model], gate=gates.get(model))
         bundle = out_dir / f"{model_slug(model)}.spipe"
         pipeline.to_spipe(freeze=True).save(str(bundle), artifacts="fat")
-        info = describe(fits[model], settings[model])
-        print(f"[ags.build] {bundle.name}: layers {info['layers']}, alpha {info['alpha']:g}")
+        info = describe(fits[model], settings[model], gates.get(model))
+        gate_note = f", gate layer {info['gate']['condition_layer']}" if "gate" in info else ""
+        print(f"[ags.build] {bundle.name}: layers {info['layers']}, alpha {info['alpha']:g}, "
+              f"tokens {info['token_scope']}{gate_note}")
 
-    (out_dir / "method_card.md").write_text(method_card(fits, settings))
+    (out_dir / "method_card.md").write_text(method_card(fits, settings, gates))
     print(f"[ags.build] wrote {out_dir}\n"
           f"next: uv run check-submission {out_dir}")
     return out_dir

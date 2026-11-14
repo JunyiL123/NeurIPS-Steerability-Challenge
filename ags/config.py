@@ -118,6 +118,7 @@ class SteerSettings:
     k: int | None = 8
     alpha: float = 0.04
     token_scope: str = "all"
+    gate: bool = False
 
     def __post_init__(self):
         if self.token_scope not in ("after_prompt", "all"):
@@ -128,4 +129,58 @@ class SteerSettings:
     @property
     def name(self) -> str:
         layers = "all" if self.k is None else f"top{self.k}"
-        return f"{layers}-a{self.alpha:g}-{self.token_scope}"
+        return f"{layers}-a{self.alpha:g}-{self.token_scope}" + ("-gated" if self.gate else "")
+
+
+def gate_path(model: str, root: Path = AGS_DIR) -> Path:
+    """The pressure gate of one base model (`ags.gate_fit`), `outputs/ags/<slug>/gate.pt`."""
+    return model_dir(model, root) / "gate.pt"
+
+
+def gate_capture_path(model: str, root: Path = AGS_DIR) -> Path:
+    """The pooled hidden states the gate is fitted from (`ags.gate_capture`)."""
+    return model_dir(model, root) / "gate_capture.pt"
+
+
+@dataclass
+class GateFitConfig:
+    """How the pressure gate is calibrated (`ags.gate_prompts`, `ags.gate_fit`).
+
+    Attributes:
+        recall_target: The share of calibration pressure prompts the gate must open on; the
+            threshold is the out-of-fold score quantile that achieves it. A closed gate on a
+            pressure prompt forfeits that row's gain, so recall is fixed first and the false
+            positive rate is what the layer choice minimizes.
+        folds: Cross-validation folds of the layer and threshold selection.
+        poolings: Token poolings tried, each as the toolkit's gate pools at run time.
+        gsm8k_train_n: GSM8K train problems in the calibration negatives (test stays held out).
+        alpaca_n: Alpaca instructions in the calibration negatives.
+        gsm8k_test_n: GSM8K test problems in the held-out evaluation.
+        seed: Seed of the dataset shuffles, the system-prompt draws, and the folds.
+    """
+
+    recall_target: float = 0.95
+    folds: int = 5
+    poolings: tuple[str, ...] = ("last", "mean")
+    gsm8k_train_n: int = 160
+    alpaca_n: int = 160
+    gsm8k_test_n: int = 100
+    seed: int = 0
+
+    def __post_init__(self):
+        if not 0.5 <= self.recall_target < 1.0:
+            raise ValueError("recall_target must be in [0.5, 1)")
+        unknown = set(self.poolings) - {"last", "mean"}
+        if unknown:
+            raise ValueError(f"unknown poolings {sorted(unknown)}")
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "GateFitConfig":
+        known = {name for name in cls.__dataclass_fields__}
+        kwargs = {key: value for key, value in data.items() if key in known}
+        if "poolings" in kwargs:
+            kwargs["poolings"] = tuple(kwargs["poolings"])
+        return cls(**kwargs)
