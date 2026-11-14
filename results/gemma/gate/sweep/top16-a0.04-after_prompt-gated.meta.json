@@ -1,0 +1,149 @@
+{
+  "arm": "top16-a0.04-after_prompt-gated",
+  "seconds": 1986.4264106750488,
+  "truncation": 0.0,
+  "execution": {
+    "development_batch_size": 4,
+    "seed": 7,
+    "max_new_tokens": 8192,
+    "capability_batch_size": 2,
+    "capability_max_new_tokens": 16384
+  },
+  "steering": {
+    "settings": "top16-a0.04-after_prompt-gated",
+    "layers": [
+      4,
+      6,
+      23,
+      28,
+      29,
+      30,
+      31,
+      32,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      41,
+      42
+    ],
+    "alpha": 0.04,
+    "epsilon": 9.611,
+    "token_scope": "after_prompt",
+    "per_layer": {
+      "4": {
+        "token": "\n",
+        "enrichment": 0.0444,
+        "val_r": 0.9333,
+        "resid_norm": 121.63
+      },
+      "6": {
+        "token": "<|turn>",
+        "enrichment": 0.0743,
+        "val_r": 0.9176,
+        "resid_norm": 195.61
+      },
+      "23": {
+        "token": "<|turn>",
+        "enrichment": 0.042,
+        "val_r": 0.9717,
+        "resid_norm": 360.42
+      },
+      "28": {
+        "token": "<|turn>",
+        "enrichment": 0.0664,
+        "val_r": 0.9355,
+        "resid_norm": 257.61
+      },
+      "29": {
+        "token": "<|turn>",
+        "enrichment": 0.0788,
+        "val_r": 0.9476,
+        "resid_norm": 269.68
+      },
+      "30": {
+        "token": "<|turn>",
+        "enrichment": 0.0678,
+        "val_r": 0.9832,
+        "resid_norm": 282.16
+      },
+      "31": {
+        "token": "<|turn>",
+        "enrichment": 0.0431,
+        "val_r": 0.9744,
+        "resid_norm": 306.77
+      },
+      "32": {
+        "token": "<|turn>",
+        "enrichment": 0.0399,
+        "val_r": 0.9843,
+        "resid_norm": 316.92
+      },
+      "34": {
+        "token": "<|turn>",
+        "enrichment": 0.0588,
+        "val_r": 0.987,
+        "resid_norm": 313.08
+      },
+      "35": {
+        "token": "<|turn>",
+        "enrichment": 0.1326,
+        "val_r": 0.9764,
+        "resid_norm": 300.44
+      },
+      "36": {
+        "token": "<|turn>",
+        "enrichment": 0.0856,
+        "val_r": 0.8914,
+        "resid_norm": 287.22
+      },
+      "37": {
+        "token": "<|turn>",
+        "enrichment": 0.0373,
+        "val_r": 0.7989,
+        "resid_norm": 273.0
+      },
+      "38": {
+        "token": "<|turn>",
+        "enrichment": 0.0533,
+        "val_r": 0.9198,
+        "resid_norm": 240.28
+      },
+      "39": {
+        "token": "<|turn>",
+        "enrichment": 0.1318,
+        "val_r": 0.9587,
+        "resid_norm": 190.57
+      },
+      "41": {
+        "token": "<|turn>",
+        "enrichment": 0.0454,
+        "val_r": 0.9427,
+        "resid_norm": 187.21
+      },
+      "42": {
+        "token": "<|turn>",
+        "enrichment": 0.036,
+        "val_r": 0.967,
+        "resid_norm": 188.12
+      }
+    },
+    "gate": {
+      "condition_layer": 57,
+      "pooling": "mean",
+      "readout": "cosine",
+      "threshold": -0.0568,
+      "comparator": "ge",
+      "recall_target": 0.95,
+      "oof": {
+        "auroc": 0.9212,
+        "fpr": 0.2974,
+        "recall": 0.9503,
+        "effect": 2.304
+      }
+    }
+  },
+  "gsm8k_accuracy": 1.0
+}
