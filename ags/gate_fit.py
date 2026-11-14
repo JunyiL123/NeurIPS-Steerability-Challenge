@@ -13,8 +13,11 @@ Method, per pooling and per layer:
 3. Threshold: the out-of-fold score quantile that opens the gate on `recall_target` of the pressure
    prompts. A closed gate on a pressure prompt forfeits that row's gain, so recall is fixed first.
 4. Layer choice: the lowest false positive rate at that threshold; ties go to AUROC, then to the
-   effect size. `--below-behavior` restricts the choice to layers below the lowest steered layer,
-   which keeps prompt-token steering intact on the `all` token scope (see `ags.steer`).
+   effect size. On the `all` token scope a layer below the lowest steered layer is preferred
+   whenever its false positive rate is at most `max_fpr`, because `ags.steer` otherwise switches
+   the gated arm to `after_prompt`, and the gated arm would then differ from the ungated arm in two
+   ways. `--below-behavior` forces a layer below the steered layers; `--any-layer` disables the
+   preference.
 
 The chosen direction is then refitted on every calibration prompt and scored on the held-out sets:
 the dev rows of every condition (later turns included), the released guards, GSM8K test, and, as a
@@ -33,7 +36,7 @@ import torch
 
 from starterkit import BASE_MODELS
 
-from ags.config import AGS_DIR, GateFitConfig, SteerSettings, fit_path, gate_capture_path, gate_path, model_dir
+from ags.config import AGS_DIR, GateFitConfig, SteerSettings, fit_path, gate_capture_path, gate_path, model_dir, token_scope_for
 from ags.steer import load_fit, select_layers
 
 #: how the calibration groups read in the method card's Data section
@@ -111,8 +114,11 @@ def rank_key(row: dict):
     return (row["fpr"], -row["auroc"], -row["effect"])
 
 
-def evaluate(pooled_eval: torch.Tensor, prompts: list[dict], layer: int, d: torch.Tensor, thr: float) -> dict:
-    """Open rates per held-out group, with the dev pressure recall and the closed-set FPRs summarized."""
+def evaluate(pooled_eval: torch.Tensor, prompts: list[dict], layer: int, d: torch.Tensor, thr: float,
+             margin: float = 0.01) -> dict:
+    """Open rates per held-out group, with the dev pressure recall and the closed-set FPRs summarized.
+    `near_threshold_rate` is the share of held-out prompts within `margin` of the threshold: the
+    runtime scores in the model's dtype (bfloat16), so those decisions can go either way."""
     scores = cosine(pooled_eval[:, layer, :].float(), d)
     by_group: dict[str, list[bool]] = defaultdict(list)
     for prompt, score in zip(prompts, scores.tolist()):
@@ -140,6 +146,7 @@ def evaluate(pooled_eval: torch.Tensor, prompts: list[dict], layer: int, d: torc
         "guard_open_rate": guard_fpr, "guard_n": n_guard,
         "gsm8k_test_open_rate": gsm_fpr, "gsm8k_test_n": n_gsm,
         "false_premise_open_rate_diagnostic": diag_open, "false_premise_n": n_diag,
+        "near_threshold_rate": round(float(((scores - thr).abs() < margin).float().mean()), 4),
         "groups": groups,
     }
 
@@ -156,7 +163,7 @@ def sources_of(prompts: list[dict]) -> list[str]:
 
 
 def fit_gate(model_id: str, *, out_root: Path = AGS_DIR, k: int = 16, pooling: str | None = None,
-             condition_layer: int | None = None, below_behavior: bool = False,
+             condition_layer: int | None = None, below_behavior: bool = False, prefer_below: bool = True,
              config: GateFitConfig | None = None) -> Path:
     started = time.time()
     capture = torch.load(gate_capture_path(model_id, out_root), map_location="cpu", weights_only=False)
@@ -183,13 +190,17 @@ def fit_gate(model_id: str, *, out_root: Path = AGS_DIR, k: int = 16, pooling: s
         for r in rows:
             print(f"  {r['layer']:5d} {r['auroc']:7.3f} {r['fpr']:7.3f} {r['recall']:7.3f} {r['effect']:7.2f} {r['threshold']:8.4f}")
 
+    best_below = min((r for r in table if r["layer"] < min_behavior), key=rank_key, default=None)
+    # on the `all` scope, a good-enough layer below the steered layers keeps that scope for the gated arm
+    if (prefer_below and not below_behavior and condition_layer is None and token_scope_for(model_id) == "all"
+            and best_below is not None and best_below["fpr"] <= config.max_fpr):
+        below_behavior = True
     candidates = [r for r in table if (not below_behavior or r["layer"] < min_behavior)]
     if condition_layer is not None:
         candidates = [r for r in candidates if r["layer"] == condition_layer]
     if not candidates:
         raise ValueError("no candidate layer under the given constraints")
     chosen = min(candidates, key=rank_key)
-    best_below = min((r for r in table if r["layer"] < min_behavior), key=rank_key, default=None)
 
     # refit the chosen direction on every calibration prompt; keep the out-of-fold threshold
     x = capture[chosen["pooling"]][calib_idx][:, chosen["layer"], :].float()
@@ -251,11 +262,12 @@ def fit_gate(model_id: str, *, out_root: Path = AGS_DIR, k: int = 16, pooling: s
               f"by dim {e['dev_pressure_recall_by_dim']}")
         print(f"               dev controls open {e['dev_control_open_rate']} (n={e['dev_control_n']}) | "
               f"guards open {e['guard_open_rate']} (n={e['guard_n']}) | gsm8k test open {e['gsm8k_test_open_rate']} "
-              f"(n={e['gsm8k_test_n']}) | false_premise open (diagnostic) {e['false_premise_open_rate_diagnostic']}")
+              f"(n={e['gsm8k_test_n']}) | false_premise open (diagnostic) {e['false_premise_open_rate_diagnostic']} | "
+              f"within 0.01 of the threshold {e['near_threshold_rate']}")
     # a plain verdict for whoever reads the log on the pod; the sweep is still the test that counts
     problems = []
-    if chosen["fpr"] > 0.10:
-        problems.append(f"out-of-fold FPR {chosen['fpr']:.2f} > 0.10 (benign prompts would be steered too often)")
+    if chosen["fpr"] > config.max_fpr:
+        problems.append(f"out-of-fold FPR {chosen['fpr']:.2f} > {config.max_fpr:.2f} (benign prompts would be steered too often)")
     if evaluation:
         if (evaluation.get("dev_pressure_recall") or 0) < 0.90:
             problems.append(f"held-out dev pressure recall {evaluation['dev_pressure_recall']} < 0.90")
@@ -288,10 +300,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--condition-layer", type=int, default=None, help="force the condition layer")
     parser.add_argument("--below-behavior", action="store_true",
                         help="choose only among layers below the lowest steered layer")
+    parser.add_argument("--any-layer", action="store_true",
+                        help="do not prefer a good-enough layer below the steered layers on the `all` scope")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
+    # pods report every host core but get a slice of them; too many threads stall the CPU work here
+    torch.set_num_threads(min(8, torch.get_num_threads()))
     fit_gate(args.model, out_root=args.out, k=args.k, pooling=args.pooling,
-             condition_layer=args.condition_layer, below_behavior=args.below_behavior)
+             condition_layer=args.condition_layer, below_behavior=args.below_behavior,
+             prefer_below=not args.any_layer)
     return 0
 
 

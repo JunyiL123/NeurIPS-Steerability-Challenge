@@ -151,6 +151,10 @@ class GateFitConfig:
             threshold is the out-of-fold score quantile that achieves it. A closed gate on a
             pressure prompt forfeits that row's gain, so recall is fixed first and the false
             positive rate is what the layer choice minimizes.
+        max_fpr: The out-of-fold false positive rate a layer may have and still count as good
+            enough. On the `all` token scope, a good-enough layer below every steered layer is
+            preferred to a better layer above one, so the gated arm keeps the scope of the arm it
+            is compared with (see `ags.steer.effective_settings`).
         folds: Cross-validation folds of the layer and threshold selection.
         poolings: Token poolings tried, each as the toolkit's gate pools at run time.
         gsm8k_train_n: GSM8K train problems in the calibration negatives (test stays held out).
@@ -160,6 +164,7 @@ class GateFitConfig:
     """
 
     recall_target: float = 0.95
+    max_fpr: float = 0.10
     folds: int = 5
     poolings: tuple[str, ...] = ("last", "mean")
     gsm8k_train_n: int = 160

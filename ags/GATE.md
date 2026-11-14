@@ -32,7 +32,13 @@ dims the unsteered model already passes (the gate is open there), or fix truncat
 - **Prompt-token steering.** Hooks fire in layer order, so on the `all` scope a steered layer below
   the condition layer leaves prompt tokens alone while layers above steer them. `ags.steer` therefore
   switches a gated `all` scope to `after_prompt` unless the condition layer is below every steered
-  layer (`--below-behavior` in `ags.gate_fit` asks for such a layer). Arm names show the scope run.
+  layer. That would make the gated arm differ from its ungated twin in two ways, so on the `all`
+  scope `ags.gate_fit` picks the best layer below the steered layers whenever its out-of-fold FPR is
+  at most `max_fpr` (0.10), and only otherwise a better layer above them (`--any-layer` turns this
+  off; `--below-behavior` forces a layer below). Arm names show the scope run.
+- **Near-threshold prompts.** The runtime scores in bfloat16 while the fit scores in float32, so the
+  report gives the share of held-out prompts within 0.01 of the threshold (`near_threshold_rate`);
+  those decisions can flip.
 
 ## Run (one model per pod; an A100 80 GB is enough)
 
