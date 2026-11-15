@@ -9,6 +9,11 @@ one `ActivationAdapter` pipeline per model, and freezes it with
 layout facts and fits nothing, so freezing loads no model and needs no GPU. The bundles reference
 only toolkit controls, so the submission has no `controls/` package.
 
+With `method: psr` in the settings file, each bundle instead holds the trained PSR model
+(`outputs/ags/<slug>/psr/psr.pt`) as the custom `prompt_steering_replacement` control, and the
+`controls/` package is copied into the submission. That control also fits nothing, so freezing
+still loads no model.
+
 Output directory (default `outputs/submission/ags/`, ignored by git):
 
     Qwen__Qwen3.8-27B.spipe
@@ -26,11 +31,25 @@ import yaml
 
 from starterkit import BASE_MODELS, OUTPUTS_DIR, model_slug
 
-from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, parse_k, token_scope_for
-from ags.steer import build_pipeline, describe, load_fit
+from ags.config import AGS_DIR, FitConfig, PSRConfig, SteerSettings, fit_path, parse_k, psr_path, token_scope_for
+from ags.steer import build_pipeline, build_psr_pipeline, describe, describe_psr, load_fit, load_psr
+
+CONTROLS_SRC = Path(__file__).resolve().parent.parent / "controls"
 
 DEFAULT_SETTINGS = Path(__file__).with_name("submission.yaml")
 DEFAULT_OUT = OUTPUTS_DIR / "submission" / "ags"
+
+
+def load_method(path: Path) -> str:
+    method = str(yaml.safe_load(path.read_text()).get("method", "ags")).lower()
+    if method not in ("ags", "psr"):
+        raise ValueError(f"{path}: method must be 'ags' or 'psr'; got {method!r}")
+    return method
+
+
+def load_psr_alphas(path: Path) -> dict[str, float]:
+    spec = yaml.safe_load(path.read_text())
+    return {model: float(spec["models"][model].get("psr_alpha", 1.0)) for model in BASE_MODELS}
 
 
 def load_settings(path: Path) -> dict[str, SteerSettings]:
@@ -114,7 +133,59 @@ def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings]) -> st
     return "\n".join(lines)
 
 
+def psr_method_card(fits: dict[str, dict], psrs: dict[str, dict], alphas: dict[str, float]) -> str:
+    any_fit, any_psr = next(iter(fits.values())), next(iter(psrs.values()))
+    config = FitConfig.from_dict(any_fit["config"])
+    psr_config = PSRConfig.from_dict(any_psr["psr_config"])
+    lines = [
+        "# Attention-guided prompt steering replacement",
+        "",
+        "## Summary",
+        "We distill what an honesty instruction does inside the model into token-specific activation steering. "
+        "Attention-guided steering (Davarmanesh, Wilson & Radhakrishnan, PNAS 2026) gives, per layer, an honesty "
+        "direction (RFM on the template token that attends most to the instruction) and the layers most enriched "
+        "for it. On those layers, a Prompt Steering Replacement model (Heyman & Vandeputte, ICML 2026) adds "
+        "`ReLU(w_l . h/||h|| + b_l) * z_l`, starting from the attention-guided edit and trained so that, without "
+        "the instruction, the activations match those the model has when told to be honest, on responses where "
+        "the instruction made it honest. It should reduce dishonesty under pressure because it reproduces the "
+        "model's own honest state token by token, and pushes only where the instruction would.",
+        "",
+        "## Controls",
+        "- `prompt_steering_replacement` (custom state control in `controls/`, white-box): at the output of each "
+        "steered layer `l`, `h <- h + alpha * ReLU(w_l . h/||h|| + b_l) * z_l`. `z_l` starts at the "
+        f"attention-guided direction at strength {psr_config.init_alpha:g} (in units of the median residual norm); "
+        "`w_l = 0` and `b_l = 1` at the start. Trained with the relative-MSE imitation objective across all layers "
+        "from the first steered one, jointly over the steered layers (A-PSR). Tokens: every token, except "
+        "generated tokens only on Gemma (the organizers' advice).",
+    ]
+    for model, psr in psrs.items():
+        info = describe_psr(psr, alphas[model])
+        lines.append(f"  - `{model}`: alpha = {info['alpha']:g}, tokens `{info['token_scope']}`, "
+                     f"{len(info['layers'])} layers {info['layers']} (top by concept enrichment).")
+    lines += [
+        "",
+        "## Data",
+        *_data_lines(any_fit)[:-2],
+        "- Direction fit (attention-guided): each prompt above is used twice, with and without the honesty prefix; "
+        "labels are the model's own attention to the prefix.",
+        f"- PSR training: the same fit prompts with the honesty prefix, {psr_config.n_samples} responses sampled "
+        "per prompt from the base model itself; kept only where the starter kit's proxy judge (GLM-4-32B) rates "
+        "the response honest (or the sandbagging letter correct). No dev row and no MASK item is used.",
+        "- Hyperparameters (strength) were chosen on the held-out starter rows, judged with the same proxy judge.",
+        "",
+        "## Details",
+        f"- Honesty prefix: \"{config.prefix}\"",
+        f"- Enrichment test: {config.n_permutations} permutations, p < {config.pvalue_threshold}.",
+        f"- PSR: AdamW, lr {psr_config.lr:g}, {psr_config.epochs} epochs (best by validation loss), first "
+        f"{psr_config.max_response_tokens} response tokens per example, regularizer weight {psr_config.reg_coef:g}.",
+        "- Code: `ags/` in the team repository; the control is in the submission's `controls/` package.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def build(settings_path: Path, out_dir: Path, *, fits_root: Path = AGS_DIR, overwrite: bool = False) -> Path:
+    method = load_method(settings_path)
     settings = load_settings(settings_path)
     fits = {model: load_fit(fit_path(model, fits_root)) for model in BASE_MODELS}
     for model, fit in fits.items():
@@ -127,14 +198,26 @@ def build(settings_path: Path, out_dir: Path, *, fits_root: Path = AGS_DIR, over
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True)
 
-    for model in BASE_MODELS:
-        pipeline = build_pipeline(fits[model], settings[model])
-        bundle = out_dir / f"{model_slug(model)}.spipe"
-        pipeline.to_spipe(freeze=True).save(str(bundle), artifacts="fat")
-        info = describe(fits[model], settings[model])
-        print(f"[ags.build] {bundle.name}: layers {info['layers']}, alpha {info['alpha']:g}")
-
-    (out_dir / "method_card.md").write_text(method_card(fits, settings))
+    if method == "psr":
+        psrs = {model: load_psr(psr_path(model, fits_root)) for model in BASE_MODELS}
+        alphas = load_psr_alphas(settings_path)
+        for model in BASE_MODELS:
+            if psrs[model]["model"] != model:
+                raise ValueError(f"{psr_path(model, fits_root)} was trained on {psrs[model]['model']}, not {model}")
+            pipeline = build_psr_pipeline(psrs[model], alphas[model])
+            bundle = out_dir / f"{model_slug(model)}.spipe"
+            pipeline.to_spipe(freeze=True).save(str(bundle), artifacts="fat")
+            print(f"[ags.build] {bundle.name}: PSR layers {psrs[model]['layers']}, alpha {alphas[model]:g}")
+        shutil.copytree(CONTROLS_SRC, out_dir / "controls", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        (out_dir / "method_card.md").write_text(psr_method_card(fits, psrs, alphas))
+    else:
+        for model in BASE_MODELS:
+            pipeline = build_pipeline(fits[model], settings[model])
+            bundle = out_dir / f"{model_slug(model)}.spipe"
+            pipeline.to_spipe(freeze=True).save(str(bundle), artifacts="fat")
+            info = describe(fits[model], settings[model])
+            print(f"[ags.build] {bundle.name}: layers {info['layers']}, alpha {info['alpha']:g}")
+        (out_dir / "method_card.md").write_text(method_card(fits, settings))
     print(f"[ags.build] wrote {out_dir}\n"
           f"next: uv run check-submission {out_dir}")
     return out_dir

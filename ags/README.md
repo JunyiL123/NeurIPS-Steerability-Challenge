@@ -26,3 +26,29 @@ about 0.
 ## Rule
 
 Never use `false_premise` (MASK) for fitting or tuning. `ags/prompts.py` already excludes it.
+
+## PSR on top of AGS
+
+Prompt Steering Replacement (`references/prompt-steering-replacement.pdf`; Heyman & Vandeputte, ICML 2026) trained
+from the AGS fit. On the top-k AGS layers the edit becomes `h + alpha * ReLU(w_l . h/||h|| + b_l) * z_l`: a
+token-specific coefficient read from the activation itself. It starts as the AGS edit (`z_l = epsilon * u_l`,
+`w_l = 0`, `b_l = 1`) and is trained so that, without the honesty prefix, the layer outputs match those the model
+has with the prefix in the prompt, on responses the judge rates honest (A-PSR, relative-MSE objective). It ships
+as the custom control `controls/psr.py` (white-box, Hugging Face backend; it freezes without loading the model).
+
+After `ags.fit` for a model (80 GB GPU for every step except the judge, which needs its own process):
+
+```bash
+uv run python -m ags.psr_data generate --model <model>      # add --limit 6 for a smoke test
+uv run python -m ags.psr_data judge    --model <model>      # GLM-4-32B in process, or JUDGE_BACKEND=openai
+uv run python -m ags.psr_train --model <model> --k 16       # add --limit 8 --epochs 1 for a smoke test
+uv run python -m ags.sweep --model <model> --k --psr-alpha 0.5 1 1.5 2 --capability-n 30
+uv run python -m ags.judge --model <model>
+# set `method: psr` and each model's psr_alpha in ags/submission.yaml
+uv run python -m ags.build_submission --overwrite
+uv run check-submission outputs/submission/ags
+```
+
+`psr_train` prints the validation relative error per epoch: 1.0 is no steering, epoch 0 is the AGS edit, and the
+best epoch is saved. `outputs/ags/<slug>/psr/triplets_summary.json` shows how many responses the judge kept.
+`--probe-only` freezes `z_l` at the AGS directions and trains only the coefficient.

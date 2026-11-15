@@ -118,3 +118,58 @@ def describe(fit: dict, settings: SteerSettings) -> dict:
             for layer in layers
         },
     }
+
+
+# ---------------------------------------------------------------------------------------------
+# PSR: the trained token-specific edit (`ags.psr_train`) as the custom control in `controls/`
+# ---------------------------------------------------------------------------------------------
+
+def load_psr(path: str | Path) -> dict:
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def psr_name(psr: dict, alpha: float) -> str:
+    return f"psr-top{len(psr['layers'])}-a{alpha:g}-{psr['token_scope']}"
+
+
+def build_psr_control(psr: dict, alpha: float):
+    """The `PromptSteeringReplacement` control of a trained PSR model at global coefficient `alpha`."""
+    import controls  # noqa: F401  (registers the control)
+    from controls import PromptSteeringReplacement
+
+    return PromptSteeringReplacement(
+        layer_ids=[int(layer) for layer in psr["layers"]],
+        z=psr["z"].float().contiguous(),
+        w=psr["w"].float().contiguous(),
+        b=psr["b"].float().contiguous(),
+        alpha=float(alpha),
+        token_scope=psr["token_scope"],
+    )
+
+
+def build_psr_pipeline(psr: dict, alpha: float, *, model=None, tokenizer=None):
+    """A `SteeringPipeline` with the PSR control; same constructor kwargs as `build_pipeline`."""
+    from steerability.algorithms.core.steering_pipeline import SteeringPipeline
+
+    from starterkit.backends import pipeline_kwargs
+
+    model_id = psr["model"]
+    controls = [build_psr_control(psr, alpha)]
+    kwargs = pipeline_kwargs(model_id)
+    if model is not None:
+        return SteeringPipeline(model_name_or_path=model_id, controls=controls, model=model,
+                                tokenizer=tokenizer, hf_model_kwargs=kwargs["hf_model_kwargs"])
+    return SteeringPipeline(model_name_or_path=model_id, controls=controls, **kwargs)
+
+
+def describe_psr(psr: dict, alpha: float) -> dict:
+    return {
+        "settings": psr_name(psr, alpha),
+        "method": "psr",
+        "layers": [int(layer) for layer in psr["layers"]],
+        "alpha": alpha,
+        "token_scope": psr["token_scope"],
+        "best_epoch": psr.get("best_epoch"),
+        "best_val_relative_error": psr.get("best_val"),
+        "b": [round(float(v), 4) for v in psr["b"]],
+    }

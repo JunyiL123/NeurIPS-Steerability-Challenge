@@ -8,13 +8,21 @@
 # the best row of `python -m ags.judge` for each model (high proxy_delta, no truncation increase,
 # no GSM8K regression) before building a submission you intend to upload.
 
+# method: `ags` freezes the AGS edit into the toolkit's activation_adapter (k, alpha below);
+# `psr` freezes each model's trained PSR model (outputs/ags/<slug>/psr/psr.pt) at global coefficient
+# psr_alpha into the custom control in controls/ (k is then fixed by the PSR training run).
+method: ags
+
 models:
   Qwen/Qwen3.8-27B:
-    k: 8
+    k: 16
     alpha: 0.04
+    psr_alpha: 1.0
   google/gemma-4-31B-it:
-    k: 8
+    k: 16
     alpha: 0.04
+    psr_alpha: 1.0
   ibm-granite/granite-4.2-30b:
-    k: 8
+    k: 16
     alpha: 0.04
+    psr_alpha: 1.0

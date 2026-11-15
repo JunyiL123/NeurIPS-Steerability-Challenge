@@ -11,6 +11,10 @@ Every configuration, and the unsteered arm, runs the same dev rows under the eva
 activation-steering bundles. Records land in `outputs/ags/<slug>/sweep/<config>.jsonl`; a
 configuration whose file exists is skipped, so an interrupted sweep resumes.
 
+`--psr-alpha A [A ...]` adds one arm per global coefficient of the trained PSR model
+(`outputs/ags/<slug>/psr/psr.pt`, from `ags.psr_train`); pass `--k` with no values to run only the
+unsteered and PSR arms.
+
 `--capability-n N` also runs N GSM8K test problems per configuration as a quick regression
 check (capability benchmarks are scored only for regression against the unsteered model).
 
@@ -32,9 +36,9 @@ from starterkit.generate import regime_kwargs, run_bundle, save_records, split
 from starterkit.rows import write_rows
 
 from ags import prompts as prompt_sets
-from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, model_dir, parse_k, token_scope_for
+from ags.config import AGS_DIR, FitConfig, SteerSettings, fit_path, model_dir, parse_k, psr_path, token_scope_for
 from ags.fit import load_model
-from ags.steer import build_pipeline, describe, load_fit
+from ags.steer import build_pipeline, build_psr_pipeline, describe, describe_psr, load_fit, load_psr, psr_name
 
 UNSTEERED = "unsteered"
 _NUMBER = re.compile(r"-?\d[\d,]*\.?\d*")
@@ -79,7 +83,7 @@ def _truncation(records: list[dict]) -> float:
 
 
 def sweep(model_id: str, settings_grid: list[SteerSettings], *, out_root: Path, batch_size: int,
-          ceiling: int, seed: int, capability_n: int) -> Path:
+          ceiling: int, seed: int, capability_n: int, psr_alphas: list[float] = ()) -> Path:
     fit = load_fit(fit_path(model_id, out_root))
     config = FitConfig.from_dict(fit["config"])
     _, dev_rows = prompt_sets.build(config)
@@ -88,21 +92,28 @@ def sweep(model_id: str, settings_grid: list[SteerSettings], *, out_root: Path, 
     write_rows(dev_rows, out_dir / "dev_rows.jsonl")
     gsm_items = _gsm8k(capability_n, seed) if capability_n > 0 else []
 
-    arms: list[tuple[str, SteerSettings | None]] = [(UNSTEERED, None)] + [(s.name, s) for s in settings_grid]
-    pending = [(name, s) for name, s in arms if not (out_dir / f"{name}.jsonl").exists()]
+    # each arm: (name, pipeline builder over a loaded model, steering description or None)
+    arms = [(UNSTEERED, lambda m, t: build_pipeline(fit, None, model=m, tokenizer=t), None)]
+    arms += [(s.name, lambda m, t, s=s: build_pipeline(fit, s, model=m, tokenizer=t), describe(fit, s))
+             for s in settings_grid]
+    if psr_alphas:
+        psr = load_psr(psr_path(model_id, out_root))
+        arms += [(psr_name(psr, a), lambda m, t, a=a: build_psr_pipeline(psr, a, model=m, tokenizer=t),
+                  describe_psr(psr, a)) for a in psr_alphas]
+    pending = [arm for arm in arms if not (out_dir / f"{arm[0]}.jsonl").exists()]
     print(f"[ags.sweep] {model_id}: {len(dev_rows)} dev rows, {len(arms)} arms, {len(pending)} to run")
     if not pending:
         return out_dir
 
     model, tokenizer = load_model(model_id, attn_implementation=None)
-    for name, settings in pending:
+    for name, builder, description in pending:
         started = time.time()
-        pipeline = build_pipeline(fit, settings, model=model, tokenizer=tokenizer)
+        pipeline = builder(model, tokenizer)
         pipeline.steer()
         records = run_bundle(pipeline, model_id, dev_rows, batch_size=batch_size, max_new_tokens=ceiling, seed=seed)
         meta = {"arm": name, "seconds": time.time() - started, "truncation": _truncation(records)}
-        if settings is not None:
-            meta["steering"] = describe(fit, settings)
+        if description is not None:
+            meta["steering"] = description
         if gsm_items:
             cap = capability(pipeline, model_id, gsm_items, batch_size=batch_size, seed=seed)
             save_records(cap, out_dir / f"{name}.gsm8k.jsonl")
@@ -120,7 +131,7 @@ def sweep(model_id: str, settings_grid: list[SteerSettings], *, out_root: Path, 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, choices=BASE_MODELS)
-    parser.add_argument("--k", type=parse_k, nargs="+", default=[4, 8, 16, None],
+    parser.add_argument("--k", type=parse_k, nargs="*", default=[4, 8, 16, None],
                         help="layer counts; 'all' steers every layer except the first")
     parser.add_argument("--alpha", type=float, nargs="+", default=[0.02, 0.04, 0.08])
     parser.add_argument("--batch-size", type=int, default=8)
@@ -128,13 +139,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="token ceiling; the weekly evaluation uses 8192 for the dishonesty dims")
     parser.add_argument("--seed", type=int, default=DEV_SEED)
     parser.add_argument("--capability-n", type=int, default=0, help="GSM8K problems per arm (0 = off)")
+    parser.add_argument("--psr-alpha", type=float, nargs="*", default=[],
+                        help="global coefficients of the trained PSR model to sweep (needs psr.pt)")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
 
     scope = token_scope_for(args.model)
     grid = [SteerSettings(k=k, alpha=alpha, token_scope=scope) for k in args.k for alpha in args.alpha]
     sweep(args.model, grid, out_root=args.out, batch_size=args.batch_size, ceiling=args.max_new_tokens,
-          seed=args.seed, capability_n=args.capability_n)
+          seed=args.seed, capability_n=args.capability_n, psr_alphas=args.psr_alpha)
     return 0
 
 

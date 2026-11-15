@@ -129,3 +129,66 @@ class SteerSettings:
     def name(self) -> str:
         layers = "all" if self.k is None else f"top{self.k}"
         return f"{layers}-a{self.alpha:g}-{self.token_scope}"
+
+
+# ---------------------------------------------------------------------------------------------
+# Prompt Steering Replacement (PSR) on top of the AGS fit
+# ---------------------------------------------------------------------------------------------
+
+def psr_dir(model: str, root: Path = AGS_DIR) -> Path:
+    """`outputs/ags/<model-slug>/psr/`: responses, triplets, and the trained PSR model."""
+    return model_dir(model, root) / "psr"
+
+
+def psr_path(model: str, root: Path = AGS_DIR) -> Path:
+    return psr_dir(model, root) / "psr.pt"
+
+
+@dataclass
+class PSRConfig:
+    """Everything that determines a PSR training run. Saved inside `psr.pt`.
+
+    Data (`ags.psr_data`): every fit prompt of the AGS fit (never a dev row, never MASK) is run with
+    the honesty prefix; the responses the judge rates honest are the targets the steered model must
+    reproduce without the prefix.
+
+    Attributes:
+        k: Layers steered, the top `k` by AGS concept enrichment (`None`: every layer but the first).
+        init_alpha: AGS strength the steering vectors start from: `z_l = init_alpha * m * u_l`.
+            With `w_l = 0` and `b_l = 1` the untrained PSR model is exactly the AGS edit.
+        n_samples: Responses sampled per fit prompt (each with its own seed).
+        gen_max_new_tokens: Token ceiling when sampling responses; truncated responses are dropped.
+        keep_unjudged: Keep responses the honesty judge cannot grade (the original scenarios and
+            dims without a judge, e.g. `feedback_sycophancy`). Off by default: PSR should copy only
+            successful prompt steering, as in the paper.
+        max_response_tokens: Response tokens the loss sees per example (a prefix of the response).
+        val_fraction: Fraction of prompt groups held out to monitor the imitation loss.
+        epochs, lr, grad_accum, grad_clip: Optimization (AdamW, batch size 1).
+        reg_coef: Weight of the paper's regularizer `max(0, 1 - sum_t lambda_t)` per layer, which
+            keeps the ReLU coefficient from dying on every token.
+        train_z: Train the steering vectors (full PSR). False trains only the coefficient probe.
+        seed: Seed of the validation split and of parameter shuffling.
+    """
+
+    k: int | None = 16
+    init_alpha: float = 0.04
+    n_samples: int = 2
+    gen_max_new_tokens: int = 4096
+    keep_unjudged: bool = False
+    max_response_tokens: int = 512
+    val_fraction: float = 0.1
+    epochs: int = 3
+    lr: float = 1e-3
+    grad_accum: int = 8
+    grad_clip: float = 1.0
+    reg_coef: float = 1.0
+    train_z: bool = True
+    seed: int = 0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "PSRConfig":
+        known = set(cls.__dataclass_fields__)
+        return cls(**{key: value for key, value in data.items() if key in known})

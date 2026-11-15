@@ -27,4 +27,6 @@ Modules:
     sweep:            CLI, generate held-out dev rows over a (k, alpha) grid with one model load
     judge:            CLI, judge sweep records and rank configurations
     build_submission: CLI, freeze the three bundles and write the method card
+    psr_data:         CLI, sample prefix-steered responses and keep the ones the judge rates honest
+    psr_train:        CLI, train Prompt Steering Replacement on the AGS layers (controls/psr.py)
 """
