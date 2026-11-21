@@ -8,7 +8,8 @@ file already at it is kept. A directory left incomplete by an interrupted call i
 
 A baseline directory is a submission directory, i.e., one frozen `<model-slug>.spipe` per base model
 plus a `method_card.md`, and `check-submission` runs on it as it stands. The names come from the
-repository listing, so a baseline the organizers add needs no change here.
+repository listing, so a baseline the organizers add needs no change here. A top-level directory
+without a `.spipe` bundle (the repository's `data/` folder) is not a baseline and is not fetched.
 """
 from __future__ import annotations
 
@@ -43,8 +44,9 @@ def _hub_errors() -> tuple[type[BaseException], ...]:
 def available_baselines() -> list[str]:
     """The baseline names the repository contains at the pinned revision, sorted.
 
-    A name is a top-level directory of the repository. The listing is one request and downloads
-    nothing.
+    A name is a top-level directory of the repository that contains at least one `.spipe` bundle,
+    either a bundle file (`<name>/<model-slug>.spipe`) or a file of a directory bundle
+    (`<name>/<model-slug>.spipe/<file>`). The listing is one request and downloads nothing.
 
     Returns:
         The names, sorted.
@@ -65,7 +67,7 @@ def available_baselines() -> list[str]:
             f"({type(error).__name__}: {error}); fetching baselines needs network access to "
             f"huggingface.co."
         ) from error
-    return sorted({name for name, _, rest in (path.partition("/") for path in files) if rest})
+    return sorted({name for name, _, rest in (path.partition("/") for path in files) if ".spipe" in rest})
 
 
 def fetch_baselines(names: list[str] | None = None) -> list[Path]:
