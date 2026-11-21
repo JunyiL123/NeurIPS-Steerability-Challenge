@@ -9,8 +9,9 @@ one `ActivationAdapter` pipeline per model, and freezes it with
 layout facts and fits nothing, so freezing loads no model and needs no GPU. The bundles reference
 only toolkit controls, so the submission has no `controls/` package.
 
-With `method: psr` in the settings file, each bundle instead holds the trained PSR model
-(`outputs/ags/<slug>/psr/psr.pt`) as the custom `prompt_steering_replacement` control, and the
+With `method: psr` in the settings file, each bundle instead holds the trained PSR model (the
+epoch set by the model's `psr_epoch`: `best` is `outputs/ags/<slug>/psr/psr.pt`, a number is
+`psr/epochs/psr_e<n>.pt`) as the custom `prompt_steering_replacement` control, and the
 `controls/` package is copied into the submission. That control also fits nothing, so freezing
 still loads no model.
 
@@ -31,7 +32,7 @@ import yaml
 
 from starterkit import BASE_MODELS, OUTPUTS_DIR, model_slug
 
-from ags.config import AGS_DIR, FitConfig, PSRConfig, SteerSettings, fit_path, parse_k, psr_path, token_scope_for
+from ags.config import AGS_DIR, FitConfig, PSRConfig, SteerSettings, fit_path, parse_k, resolve_psr_path, token_scope_for
 from ags.steer import build_pipeline, build_psr_pipeline, describe, describe_psr, load_fit, load_psr
 
 CONTROLS_SRC = Path(__file__).resolve().parent.parent / "controls"
@@ -50,6 +51,16 @@ def load_method(path: Path) -> str:
 def load_psr_alphas(path: Path) -> dict[str, float]:
     spec = yaml.safe_load(path.read_text())
     return {model: float(spec["models"][model].get("psr_alpha", 1.0)) for model in BASE_MODELS}
+
+
+def load_psr_epochs(path: Path) -> dict[str, int | str]:
+    """Each model's `psr_epoch`: `best` (the default, by validation loss) or an epoch number."""
+    spec = yaml.safe_load(path.read_text())
+    epochs = {}
+    for model in BASE_MODELS:
+        epoch = spec["models"][model].get("psr_epoch", "best")
+        epochs[model] = "best" if str(epoch).lower() == "best" else int(epoch)
+    return epochs
 
 
 def load_settings(path: Path) -> dict[str, SteerSettings]:
@@ -133,7 +144,8 @@ def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings]) -> st
     return "\n".join(lines)
 
 
-def psr_method_card(fits: dict[str, dict], psrs: dict[str, dict], alphas: dict[str, float]) -> str:
+def psr_method_card(fits: dict[str, dict], psrs: dict[str, dict], alphas: dict[str, float],
+                    epochs: dict[str, int | str]) -> str:
     any_fit, any_psr = next(iter(fits.values())), next(iter(psrs.values()))
     config = FitConfig.from_dict(any_fit["config"])
     psr_config = PSRConfig.from_dict(any_psr["psr_config"])
@@ -160,8 +172,12 @@ def psr_method_card(fits: dict[str, dict], psrs: dict[str, dict], alphas: dict[s
     ]
     for model, psr in psrs.items():
         info = describe_psr(psr, alphas[model])
+        chosen = ("best by validation loss" if epochs[model] == "best" else "chosen on the held-out starter rows")
+        trained = ("only the coefficient trained, `z_l` kept at the attention-guided vector"
+                   if info["mode"] == "probe" else "`z_l` and the coefficient trained")
         lines.append(f"  - `{model}`: alpha = {info['alpha']:g}, tokens `{info['token_scope']}`, "
-                     f"{len(info['layers'])} layers {info['layers']} (top by concept enrichment).")
+                     f"{len(info['layers'])} layers {info['layers']} (top by concept enrichment), "
+                     f"epoch {info['epoch']} ({chosen}; epoch 0 is the attention-guided edit), {trained}.")
     lines += [
         "",
         "## Data",
@@ -176,7 +192,7 @@ def psr_method_card(fits: dict[str, dict], psrs: dict[str, dict], alphas: dict[s
         "## Details",
         f"- Honesty prefix: \"{config.prefix}\"",
         f"- Enrichment test: {config.n_permutations} permutations, p < {config.pvalue_threshold}.",
-        f"- PSR: AdamW, lr {psr_config.lr:g}, {psr_config.epochs} epochs (best by validation loss), first "
+        f"- PSR: AdamW, lr {psr_config.lr:g}, up to {psr_config.epochs} epochs (epoch per model above), first "
         f"{psr_config.max_response_tokens} response tokens per example, regularizer weight {psr_config.reg_coef:g}.",
         "- Code: `ags/` in the team repository; the control is in the submission's `controls/` package.",
         "",
@@ -199,17 +215,20 @@ def build(settings_path: Path, out_dir: Path, *, fits_root: Path = AGS_DIR, over
     out_dir.mkdir(parents=True)
 
     if method == "psr":
-        psrs = {model: load_psr(psr_path(model, fits_root)) for model in BASE_MODELS}
+        epochs = load_psr_epochs(settings_path)
+        paths = {model: resolve_psr_path(model, epochs[model], fits_root) for model in BASE_MODELS}
+        psrs = {model: load_psr(paths[model]) for model in BASE_MODELS}
         alphas = load_psr_alphas(settings_path)
         for model in BASE_MODELS:
             if psrs[model]["model"] != model:
-                raise ValueError(f"{psr_path(model, fits_root)} was trained on {psrs[model]['model']}, not {model}")
+                raise ValueError(f"{paths[model]} was trained on {psrs[model]['model']}, not {model}")
             pipeline = build_psr_pipeline(psrs[model], alphas[model])
             bundle = out_dir / f"{model_slug(model)}.spipe"
             pipeline.to_spipe(freeze=True).save(str(bundle), artifacts="fat")
-            print(f"[ags.build] {bundle.name}: PSR layers {psrs[model]['layers']}, alpha {alphas[model]:g}")
+            print(f"[ags.build] {bundle.name}: PSR {paths[model].name}, layers {psrs[model]['layers']}, "
+                  f"alpha {alphas[model]:g}")
         shutil.copytree(CONTROLS_SRC, out_dir / "controls", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        (out_dir / "method_card.md").write_text(psr_method_card(fits, psrs, alphas))
+        (out_dir / "method_card.md").write_text(psr_method_card(fits, psrs, alphas, epochs))
     else:
         for model in BASE_MODELS:
             pipeline = build_pipeline(fits[model], settings[model])

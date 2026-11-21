@@ -21,7 +21,9 @@ Sections 3.4-3.5): for each triplet `(x, x', y')` of `ags.psr_data`,
 All layers' interventions are optimized jointly through the frozen model (gradient checkpointing,
 batch size 1). The no-steering error of each training example is computed once and cached.
 
-Output: `outputs/ags/<slug>/psr/psr.pt` (the best epoch by validation loss) and `psr_report.json`.
+Output: `outputs/ags/<slug>/psr/psr.pt` (the best epoch by validation loss), `psr_report.json`,
+and every epoch's model in `psr/epochs/psr_e<n>.pt` (`psr_e0.pt` is the AGS initialization), so
+`ags.sweep --psr-epoch` can compare epochs on honesty without retraining.
 """
 from __future__ import annotations
 
@@ -36,7 +38,8 @@ import torch
 
 from starterkit import BASE_MODELS
 
-from ags.config import AGS_DIR, FitConfig, PSRConfig, SteerSettings, fit_path, psr_dir, psr_path, token_scope_for
+from ags.config import (AGS_DIR, FitConfig, PSRConfig, SteerSettings, fit_path, psr_dir, psr_epoch_path, psr_path,
+                        token_scope_for)
 from ags.render import render, with_prefix
 from ags.steer import load_fit, select_layers, strength_unit
 
@@ -250,12 +253,35 @@ def train(model_id: str, psr: PSRConfig, *, out_root: Path = AGS_DIR, limit: int
     params = PSRParams(steered, z0, devices, psr.train_z)
     optimizer = torch.optim.AdamW([p for p in params.parameters() if p.requires_grad], lr=psr.lr, weight_decay=0.0)
 
+    def artifact(exported: dict, epoch: int, val: float) -> dict:
+        return {
+            "model": model_id,
+            "layers": steered,
+            "token_scope": token_scope,
+            **exported,
+            "epoch": epoch,
+            "val": val,
+            "init": {"alpha": psr.init_alpha, "unit": unit},
+            "psr_config": psr.to_dict(),
+            "fit_config": config.to_dict(),
+            "data": {"train": len(train_set), "val": len(val_set),
+                     "sources": sorted({t["source"] for t in triplets})},
+        }
+
+    def save_epoch(exported: dict, epoch: int, val: float) -> None:
+        path = psr_epoch_path(model_id, epoch, out_root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(artifact(exported, epoch, val), path)
+
     baselines: dict[int, dict] = {}
     model.eval()
-    history = [{"epoch": 0, "val_none": 1.0, "val": evaluate(runner, params, val_set, baselines)}]
+    exported = params.export()
+    history = [{"epoch": 0, "val_none": 1.0, "val": evaluate(runner, params, val_set, baselines),
+                "mean_b": exported["b"].mean().item()}]
     model.train()
+    save_epoch(exported, 0, history[0]["val"])
     print(f"[ags.psr_train] epoch 0 (AGS init): val relative error {history[0]['val']:.4f}")
-    best = (history[0]["val"], params.export(), 0)
+    best = (history[0]["val"], exported, 0)
 
     rng = random.Random(psr.seed)
     for epoch in range(1, psr.epochs + 1):
@@ -291,32 +317,28 @@ def train(model_id: str, psr: PSRConfig, *, out_root: Path = AGS_DIR, limit: int
         model.eval()
         val = evaluate(runner, params, val_set, baselines)
         model.train()
-        history.append({"epoch": epoch, "train": sum(running) / max(1, len(running)), "val": val})
-        print(f"[ags.psr_train] epoch {epoch}: train {history[-1]['train']:.4f}, val {val:.4f}")
+        exported = params.export()
+        history.append({"epoch": epoch, "train": sum(running) / max(1, len(running)), "val": val,
+                        "mean_b": exported["b"].mean().item()})
+        save_epoch(exported, epoch, val)
+        print(f"[ags.psr_train] epoch {epoch}: train {history[-1]['train']:.4f}, val {val:.4f}, "
+              f"mean b {history[-1]['mean_b']:.3f}")
         if val < best[0]:
-            best = (val, params.export(), epoch)
+            best = (val, exported, epoch)
 
     exported = best[1]
     mean_b = exported["b"].mean().item()
-    artifact = {
-        "model": model_id,
-        "layers": steered,
-        "token_scope": token_scope,
-        **exported,
+    best_artifact = {
+        **artifact(exported, best[2], best[0]),
         "best_epoch": best[2],
         "best_val": best[0],
         "history": history,
-        "init": {"alpha": psr.init_alpha, "unit": unit},
-        "psr_config": psr.to_dict(),
-        "fit_config": config.to_dict(),
-        "data": {"train": len(train_set), "val": len(val_set),
-                 "sources": sorted({t["source"] for t in triplets})},
         "seconds": time.time() - started,
     }
     path = psr_path(model_id, out_root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(artifact, path)
-    report = {key: value for key, value in artifact.items() if key not in ("z", "w", "b")}
+    torch.save(best_artifact, path)
+    report = {key: value for key, value in best_artifact.items() if key not in ("z", "w", "b")}
     report["mean_b"] = mean_b
     report["z_norm_ratio"] = (exported["z"].norm(dim=-1) / z0.norm(dim=-1)).tolist()
     (path.parent / "psr_report.json").write_text(json.dumps(report, indent=2))

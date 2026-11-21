@@ -52,3 +52,7 @@ uv run check-submission outputs/submission/ags
 `psr_train` prints the validation relative error per epoch: 1.0 is no steering, epoch 0 is the AGS edit, and the
 best epoch is saved. `outputs/ags/<slug>/psr/triplets_summary.json` shows how many responses the judge kept.
 `--probe-only` freezes `z_l` at the AGS directions and trains only the coefficient.
+Every epoch is also saved to `psr/epochs/psr_e<n>.pt` (`psr_e0.pt` is the AGS edit). `ags.sweep --psr-epoch best 1 3`
+runs those epochs, each at every `--psr-alpha`. Arms are named by mode and epoch, such as
+`psr-probe-e3-top16-a1.5-all`. A model's `psr_epoch` in `ags/submission.yaml` chooses the epoch to ship
+(default `best`).

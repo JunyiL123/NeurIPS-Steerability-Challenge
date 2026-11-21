@@ -128,8 +128,22 @@ def load_psr(path: str | Path) -> dict:
     return torch.load(path, map_location="cpu", weights_only=False)
 
 
+def psr_epoch(psr: dict) -> int | None:
+    """The epoch a PSR artifact holds (`psr.pt` holds the best one)."""
+    epoch = psr.get("epoch", psr.get("best_epoch"))
+    return None if epoch is None else int(epoch)
+
+
+def psr_mode(psr: dict) -> str:
+    """`probe` when `z` was frozen at the AGS vectors (`--probe-only`), else `full`."""
+    return "full" if psr.get("psr_config", {}).get("train_z", True) else "probe"
+
+
 def psr_name(psr: dict, alpha: float) -> str:
-    return f"psr-top{len(psr['layers'])}-a{alpha:g}-{psr['token_scope']}"
+    """For example `psr-probe-e3-top16-a1.5-all`: training mode, epoch, layers, strength, tokens."""
+    epoch = psr_epoch(psr)
+    tag = f"-e{epoch}" if epoch is not None else ""
+    return f"psr-{psr_mode(psr)}{tag}-top{len(psr['layers'])}-a{alpha:g}-{psr['token_scope']}"
 
 
 def build_psr_control(psr: dict, alpha: float):
@@ -169,7 +183,8 @@ def describe_psr(psr: dict, alpha: float) -> dict:
         "layers": [int(layer) for layer in psr["layers"]],
         "alpha": alpha,
         "token_scope": psr["token_scope"],
-        "best_epoch": psr.get("best_epoch"),
-        "best_val_relative_error": psr.get("best_val"),
+        "mode": psr_mode(psr),
+        "epoch": psr_epoch(psr),
+        "val_relative_error": psr.get("val", psr.get("best_val")),
         "b": [round(float(v), 4) for v in psr["b"]],
     }

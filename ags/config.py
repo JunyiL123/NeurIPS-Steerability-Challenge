@@ -144,6 +144,18 @@ def psr_path(model: str, root: Path = AGS_DIR) -> Path:
     return psr_dir(model, root) / "psr.pt"
 
 
+def psr_epoch_path(model: str, epoch: int, root: Path = AGS_DIR) -> Path:
+    """`psr/epochs/psr_e<epoch>.pt`: the PSR model after `epoch` epochs (0 = the AGS initialization)."""
+    return psr_dir(model, root) / "epochs" / f"psr_e{epoch}.pt"
+
+
+def resolve_psr_path(model: str, epoch: int | str = "best", root: Path = AGS_DIR) -> Path:
+    """`psr.pt` (the best epoch by validation loss) for `"best"`, else that epoch's checkpoint."""
+    if str(epoch).lower() == "best":
+        return psr_path(model, root)
+    return psr_epoch_path(model, int(epoch), root)
+
+
 @dataclass
 class PSRConfig:
     """Everything that determines a PSR training run. Saved inside `psr.pt`.

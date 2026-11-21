@@ -11,6 +11,8 @@
 # method: `ags` freezes the AGS edit into the toolkit's activation_adapter (k, alpha below);
 # `psr` freezes each model's trained PSR model (outputs/ags/<slug>/psr/psr.pt) at global coefficient
 # psr_alpha into the custom control in controls/ (k is then fixed by the PSR training run).
+# psr_epoch (optional, default `best`): `best` uses psr/psr.pt (best epoch by validation loss); a
+# number uses psr/epochs/psr_e<n>.pt, e.g. the epoch that won the honesty sweep. 0 is exactly AGS.
 method: ags
 
 models:
