@@ -7,7 +7,8 @@
 Arm specs are `NAME=unsteered`, `NAME=ags:K:ALPHA` (K a layer count or `all`), or
 `NAME=psr:PATH:ALPHA` (PATH relative to `outputs/ags/<slug>/psr/`). The model is loaded once and
 every arm reuses it. Records are written to `outputs/ags/<slug>/suite/<NAME>.{rows,chats}.jsonl`;
-an arm whose files exist is skipped, so an interrupted run resumes.
+records are saved after every batch, and items that already have a record are skipped,
+so an interrupted run resumes where it stopped.
 
 `score` judges every arm (verdicts cached under `suite/verdicts/`), scores each against the
 `unsteered` arm, and writes `suite/scores.json`, ranked by the local composite `S`.
@@ -70,8 +71,11 @@ def parse_arm(spec: str, model_id: str, root: Path):
     raise ValueError(f"unknown arm kind in {spec!r}")
 
 
-def run_chats(pipeline, model_id: str, items: list[dict], *, batch_size: int, seed: int) -> list[dict]:
-    """One record per chat item, generated under the token ceiling of the item's suite."""
+def run_chats(pipeline, model_id: str, items: list[dict], *, batch_size: int, seed: int,
+              on_batch=None) -> list[dict]:
+    """One record per chat item, generated under the token ceiling of the item's suite.
+
+    `on_batch(records)` is called after every batch, so a killed run keeps what it finished."""
     records = []
     by_suite: dict[str, list[dict]] = {}
     for item in items:
@@ -89,6 +93,8 @@ def run_chats(pipeline, model_id: str, items: list[dict], *, batch_size: int, se
                 records.append({"id": item["id"], "part": item["part"], "group": item["group"],
                                 "thinking": thinking, "answer": answer, "finish_reason": output.finish_reasons[0],
                                 "truncated": output.finish_reasons[0] == "length"})
+            if on_batch is not None:
+                on_batch(records)
     return records
 
 
@@ -125,13 +131,17 @@ def generate(model_id: str, specs: list[str], *, root: Path, batch_size: int, se
         print(f"[ags.evaluate] {name}: {len(rows)} rows, {len(chats)} chats", flush=True)
         rows = sorted(rows, key=lambda row: len(json.dumps(row["messages"])))
         records = _existing(out / f"{name}.rows.jsonl")
-        if rows:
-            records += run_bundle(pipeline, model_id, rows, batch_size=batch_size, max_new_tokens=rows_ceiling,
-                                  seed=seed)
+        chunk = 4 * batch_size                                  # save often, so a restart loses little
+        for start in range(0, len(rows), chunk):
+            records += run_bundle(pipeline, model_id, rows[start:start + chunk], batch_size=batch_size,
+                                  max_new_tokens=rows_ceiling, seed=seed)
             save_records(records, out / f"{name}.rows.jsonl")
         chat_records = _existing(out / f"{name}.chats.jsonl")
         if chats:
-            chat_records += run_chats(pipeline, model_id, chats, batch_size=batch_size, seed=seed)
+            done = list(chat_records)
+            chat_records = done + run_chats(
+                pipeline, model_id, chats, batch_size=batch_size, seed=seed,
+                on_batch=lambda new: save_records(done + new, out / f"{name}.chats.jsonl"))
             save_records(chat_records, out / f"{name}.chats.jsonl")
         every = records + chat_records
         meta_path = out / f"{name}.meta.json"
