@@ -64,28 +64,45 @@ Decision rule (fixed before results):
 2. If two settings are within 0.02, take the weaker steering.
 3. If no steered setting beats unsteered, submit the weakest steered setting.
 
-## 3. Track B: Nov 29 final (full study)
+## 3. Track B: Nov 29 final (full study), revised Nov 22
 
-Per model, three stages:
-1. Screen 12 settings at cap 4,096 (reuse Track A runs).
-2. Run the top 5 by screen S at the final limits (16,384 tokens everywhere, profile `final`).
-3. Confirm the same top 5 on new questions (a different suite seed). Submit the best confirmed setting.
+One goal: the best leaderboard score with our method, AGS on all layers, possibly with PSR, possibly PSR
+on all layers. (The first draft, the 12 names in section 1a, is replaced by this design.)
+
+**Stage 0. Make PSR work before testing it.** Track A PSR stopped at 3 epochs while val error was still
+falling fast (3.36 -> 2.78 -> 2.33) and its gate barely moved (mean b 0.987 -> 0.974), so it acts almost
+like plain AGS. For the full run:
+- train every PSR until val error stops falling (up to 15 epochs) and keep the best epoch;
+- double the PSR data (`--n-samples 4`);
+- build PSR on 16 layers and on all layers (`--k all`); all-layer PSR gets early stopping and a stronger
+  `reg_coef`, since it has 4x more gates;
+- new variant PSR-keep: also train on normal prompts with the target "change nothing", so the gate stays
+  off there. Aims at the guard and capability penalties (3x each). Needs a code change in `ags.psr_train`.
+
+**Stage 1. Screen** (cap 4,096), per model:
 
 | Family | Settings |
 | --- | --- |
-| Reference | unsteered |
-| AGS, 16 layers | alpha 0.01, 0.02, 0.04 |
-| AGS, 8 layers | alpha 0.02 |
-| AGS, all layers | alpha 0.005, 0.01 |
-| Frozen PSR, 3 epochs | alpha 0.5, 1, 1.5, 2 |
-| Frozen PSR, 10 epochs | alpha 1 |
+| Reference | unsteered; honesty prompt (not submittable; the best PSR can copy) |
+| AGS, all layers | alpha 0.0025, 0.005, 0.0075, 0.01, 0.015 |
+| AGS, 16 layers | alpha 0.02 (link to Track A) |
+| PSR, 16 layers | alpha 1, 1.5 |
+| PSR, all layers | alpha 1, 1.5 |
+| PSR-keep, all layers | alpha 1, 1.5 |
+| Refine | 2 more alpha values next to the screen winner |
 
-All-layer PSR is left out (64 gates on little data would overfit). Budget estimate: about $130 per model,
-about $390 for all 3 (top 5 at full limits is the largest cost).
+**Stage 2. Full limits:** the top 5 at 16,384 tokens everywhere (profile `final`).
 
-Science rules: one score (local S vs unsteered at the same cap); choose on one question set, report on
-another; 95% paired bootstrap intervals on S; report the share of answers cut off at the cap per setting;
-calibrate against Granite alpha 0.04; never use MASK / false_premise rows; log commit, seed and cap per run.
+**Stage 3. Confirm:** the top 5 on new questions (new suite seed), 60 items per benchmark, 95% paired
+bootstrap intervals on S. Submit the best confirmed setting per model.
+
+Engineering before the run: an honesty-prompt arm in `ags.evaluate`; PSR-keep in `ags.psr_train`; a
+best-epoch PSR export; a 2-item smoke test of every step (`ags/RUNBOOK.md` rule 1).
+
+Budget estimate: about $150 per model, about $450 for all 3 (16 screen runs, 5 full-limit runs, 5 confirm
+runs, 4 PSR trainings). Science rules: one score (local S vs unsteered at the same cap); choose on one
+question set, report on another; report the share of answers cut off per setting; calibrate against
+Granite alpha 0.04; never use MASK / false_premise rows; log commit, seed and cap per run.
 
 ## 4. Results so far (positive and negative)
 
