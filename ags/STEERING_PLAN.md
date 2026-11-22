@@ -126,7 +126,8 @@ Granite alpha 0.04; never use MASK / false_premise rows; log commit, seed and ca
 | Nov 22 05:30 | all 3 | Frozen PSR after 3 epochs, val relative error (1.0 = no better than no steering): Qwen 3.36 -> 1.97, Granite 2.17 (e1) -> 1.66, Gemma 8.59 (e1) -> 6.20. All still falling at epoch 3, so all under-trained. The AGS start (alpha 0.04) overshoots the honesty-prefix activations most on Gemma (~9x), which fits Gemma's large leaderboard damage. Next time: train to convergence and consider a smaller init_alpha |
 | Nov 22 05:30 | Qwen | PSR data with the new fit: 115 of 244 answers kept (27 judged DISHONEST even with the prefix) |
 | Nov 22 06:36 | Qwen | ags16_a02 screen done in 84 min at batch 16; 0.76% of answers cut off at the cap |
-| Nov 22 06:39 | Granite | Unsteered screen done in about 1 h at batch 16 (was ~2-3 h estimated at batch 8) |
+| Nov 22 07:42 | Granite | CORRECTED: at 06:39 the unsteered rows were done (50 min at batch 16) but only part of the chats; 136 of 182 chats by 07:33, so about 2.3 h per setting and Granite ends about noon Eastern |
+| Nov 22 07:33 | Qwen | psrF_a1 screen done in 97 min (vs 84 for ags16_a02); 1.02% of answers cut off at the cap |
 
 Local S per setting: to be filled in when each screen is scored.
 
@@ -157,6 +158,8 @@ saw, impact (time or money), action taken, follow-up for the full run.
 
 | When (UTC) | Where | What we saw | Impact | Action | Full-run follow-up |
 | --- | --- | --- | --- | --- | --- |
+| Nov 22 07:42 | my report | At 06:39 I reported Granite's unsteered screen as done after seeing its files exist; the chat file was only partly written | Wrong ETA given to Quang (10 am instead of ~noon) | Corrected here and in the doc | Report progress from line counts (rows 212, chats 182 per setting), never from file existence |
+| Nov 22 07:42 | ETAs | Qwen ~1.5 h per setting (PSR settings slower), Granite ~2.3 h, Gemma ~3.5 h at batch 8 | Finish: Qwen ~10 am, Granite ~noon, Gemma ~2:30 pm Eastern, then ~1 h scoring each | none | Use these speeds for the full-run budget |
 | Nov 22 06:27 | Gemma pod | CUDA out of memory at batch 16 in the chat part (long answers); the row part fit at batch 16 (42 min) | ~8 min lost; the rest of Gemma runs at batch 8, ETA moves from ~9 am to ~2 pm Eastern, ~+$11 | `screen.sh` retried at batch 8 by itself at 06:35; left running | Use a separate batch size for rows (16) and chats (8) on Gemma; measure KV memory on one long batch first |
 | Nov 22 05:30 | all 3 | Frozen PSR val error still above 1.0 and falling after 3 epochs (Qwen 1.97, Granite 1.66, Gemma 6.20) | PSR settings may act almost like plain AGS | Keep running (Track A rules fixed) | Train to convergence; smaller init_alpha (see Track B) |
 | Nov 22 05:35 | Gemma pod | "allenai/ai2_arc couldn't be found on the Hub, using the cached version" | none (cache used) | none | On a new pod without the cache the suite build would fail: pre-cache the benchmark datasets in setup, or give the pod HF access |
