@@ -33,23 +33,28 @@ already cost us hours or money (Nov 21–22, 2026).
    `(nohup ... &)` from a Jupyter terminal can still die with the terminal.
 9. **Install into the right venv:** `uv pip install --python /root/venv/bin/python ...`. Plain
    `uv pip install` ignores `UV_PROJECT_ENVIRONMENT` and fails.
-10. **Qwen needs fast kernels:** install `flash-linear-attention` (in `setup.sh`). Without it the
+10. **Never let an install change locked packages.** Installing `kernels` silently upgraded
+    `huggingface-hub` to 2.4.0, and uninstalling it did not undo that; transformers then crashed and
+    a pod sat idle for an hour. Before installing, run `uv pip install --dry-run ...` and stop if a
+    locked package changes. After any install, run an import check (`import transformers`). To undo,
+    run `uv sync --frozen --inexact` (puts locked versions back, keeps the extras).
+11. **Qwen needs fast kernels:** install `flash-linear-attention` (in `setup.sh`). Without it the
     linear-attention layers run a slow fallback.
-11. **Check paths and archive names.** Frozen PSR is `outputs/ags/<slug>/psr-frozen/psr.pt`, so an
+12. **Check paths and archive names.** Frozen PSR is `outputs/ags/<slug>/psr-frozen/psr.pt`, so an
     arm spec (relative to `psr/`) is `psr:../psr-frozen/psr.pt:ALPHA`. Our tarballs store members
     as `./name`, so extract one file as `tar -xzf x.tgz ./name`.
 
 ## Money and accounts
 
-12. **The RunPod balance is shared.** Teammates' pods spend the same credit. Check the balance
+13. **The RunPod balance is shared.** Teammates' pods spend the same credit. Check the balance
     before and during a run, and stop our pods when they finish.
-13. **Ask before spending.** Creating a pod, choosing a pricier GPU, or going over budget needs a
+14. **Ask before spending.** Creating a pod, choosing a pricier GPU, or going over budget needs a
     clear yes from Quang first.
-14. **Never type tokens.** Open a new pod's Jupyter from the RunPod console link (it carries the
+15. **Never type tokens.** Open a new pod's Jupyter from the RunPod console link (it carries the
     token). If a model needs an HF token, Quang puts it on the pod.
 
 ## Science
 
-15. **Fix the rules before you see results:** the scoring formula, the decision rule and the split
+16. **Fix the rules before you see results:** the scoring formula, the decision rule and the split
     between choosing and reporting. See the plan doc (Track A and Track B).
-16. **Never use MASK / `false_premise` rows** for training or for choosing settings.
+17. **Never use MASK / `false_premise` rows** for training or for choosing settings.
