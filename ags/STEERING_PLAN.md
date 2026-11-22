@@ -2,7 +2,7 @@
 
 Living record for the 3 models (Qwen/Qwen3.8-27B, google/gemma-4-31B-it, ibm-granite/granite-4.2-30b).
 Keep it up to date: every setting we run, every result (good or bad), every error and its fix.
-Pod rules are in `ags/RUNBOOK.md`; read it before any RunPod work. The same plan is in the team doc
+Pod rules are in `ags/RUNBOOK.md`; read it before any RunPod work. The leaderboard analysis (Nov 22) is in `ags/LEADERBOARD.md`. The same plan is in the team doc
 "Qwen steering plan: Nov 22 and Nov 29".
 
 Goal: win the final. Score S = delta - 3 * r_side - 3 * r_guard (lambda = 3), so a setting is chosen by S,
