@@ -64,3 +64,6 @@ already cost us hours or money (Nov 21–22, 2026).
 18. **Log every anomaly the moment you see it** in `ags/STEERING_PLAN.md` section 6 and in the team plan
     doc (when, where, what, impact, action, full-run follow-up), then fix it. Small oddities (a warning,
     a slower step, an odd number) are logged too: they are the cheapest time to catch a problem.
+19. **Report progress from line counts, never from file existence.** A setting is done only when its
+    `.rows.jsonl` has 212 lines and its `.chats.jsonl` has 182 (files are written after every batch, so
+    a file can exist and still be partial).
