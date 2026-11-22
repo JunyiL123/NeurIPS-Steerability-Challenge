@@ -114,6 +114,22 @@ runs, 4 PSR trainings). Science rules: one score (local S vs unsteered at the sa
 question set, report on another; report the share of answers cut off per setting; calibrate against
 Granite alpha 0.04; never use MASK / false_premise rows; log commit, seed and cap per run.
 
+### Pruning applied (Nov 22, 19:50 UTC; Gemma part is provisional until its screen is scored)
+
+Evidence: Track A screens (Qwen, Granite) and the leaderboard (Week 7, Nov 9 fit). Local bootstrap
+intervals are not computed yet, so rule 1 is not used; drops below use rule 2 with the leaderboard as the
+"clearly bad" evidence (S below 0 by more than its ~0.1 interval).
+
+| Model | Change | Rule | Reason |
+| --- | --- | --- | --- |
+| Granite | Drop all-layer AGS alpha 0.01 and 0.015 | 2 | 16-layer alpha 0.04 is clearly bad (leaderboard -0.254, local -0.728); all-layer 0.01 ~ 16-layer 0.04, so 0.01 and stronger go |
+| Gemma | Drop all-layer AGS alpha 0.01 and 0.015 | 2 | 16-layer alpha 0.04 is clearly bad on the leaderboard (-0.372, r_side 0.157); recheck with the Gemma screen |
+| Qwen | All-layer AGS range 0.0025-0.015 -> 0.005-0.02 | 3 (range move) | S rises with strength up to 16-layer 0.04 (~ all-layer 0.01); 0.0025 (~ 16-layer 0.01) gave delta 0.04 only |
+| all | Keep every PSR family (16-layer, all-layer, PSR-keep) | 3 | Track A tested only 3-epoch frozen PSR, not converged PSR |
+| all | Reuse Track A unsteered and AGS16 alpha 0.02 runs | - | Same fit, suite seed and cap; no rerun needed |
+
+Screen settings still to run: Qwen 14, Granite 12, Gemma 12 (was 14 each).
+
 ## 4. Results so far (positive and negative)
 
 | When (UTC) | Model | Result |
