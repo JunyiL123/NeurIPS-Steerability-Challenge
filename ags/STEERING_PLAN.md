@@ -24,6 +24,28 @@ never by honesty alone.
 | Judge | Local proxy judge zai-org/GLM-4-32B-0414 (cached on the volume) |
 | Eval regime | Thinking on, temperature 1.0, the model's sampling settings |
 
+## 1a. Setting names
+
+The names match the result files (`outputs/ags/<slug>/suite-cap4096/<name>.*.jsonl`).
+
+| # | Name | What it is | Track A (Nov 22) | Track B (Nov 29) |
+| --- | --- | --- | --- | --- |
+| 1 | unsteered | No steering (reference) | Qwen, Granite, Gemma | all 3 |
+| 2 | ags16_a01 | AGS, 16 layers, alpha 0.01 | Qwen, Granite, Gemma | all 3 |
+| 3 | ags16_a02 | AGS, 16 layers, alpha 0.02 | Qwen, Granite, Gemma | all 3 |
+| 4 | ags16_a04 | AGS, 16 layers, alpha 0.04 (what we submitted) | Qwen, Granite | all 3 |
+| 5 | ags8_a02 | AGS, 8 layers, alpha 0.02 | Qwen | all 3 |
+| 6 | agsAll_a005 | AGS, all layers, alpha 0.005 | - | all 3 |
+| 7 | agsAll_a01 | AGS, all layers, alpha 0.01 | - | all 3 |
+| 8 | psrF_a05 | AGS + frozen PSR (3 epochs), alpha 0.5 | Qwen | all 3 |
+| 9 | psrF_a1 | AGS + frozen PSR (3 epochs), alpha 1 | Qwen, Granite, Gemma | all 3 |
+| 10 | psrF_a15 | AGS + frozen PSR (3 epochs), alpha 1.5 | Qwen | all 3 |
+| 11 | psrF_a2 | AGS + frozen PSR (3 epochs), alpha 2 | - | all 3 |
+| 12 | psrF10_a1 | AGS + frozen PSR (10 epochs), alpha 1 | - | all 3 |
+
+Arm specs for `ags.evaluate generate --arm NAME=SPEC`: `unsteered`, `ags:16:0.02`, `ags:all:0.01`,
+`psr:../psr-frozen/psr.pt:1` (10-epoch PSR: `psr:epochs/psr_e10.pt:1` after `psr_train --epochs 10`).
+
 ## 2. Track A: Nov 22 AoE intake (screen only)
 
 Answers capped at 4,096 tokens (`AGS_SUITE_MAX_TOKENS=4096`, folder `suite-cap4096/`). One pod per model.
