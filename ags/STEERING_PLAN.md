@@ -1,0 +1,96 @@
+# Steering plan: settings, results and run log (Nov 22 intake and Nov 29 final)
+
+Living record for the 3 models (Qwen/Qwen3.8-27B, google/gemma-4-31B-it, ibm-granite/granite-4.2-30b).
+Keep it up to date: every setting we run, every result (good or bad), every error and its fix.
+Pod rules are in `ags/RUNBOOK.md`; read it before any RunPod work. The same plan is in the team doc
+"Qwen steering plan: Nov 22 and Nov 29".
+
+Goal: win the final. Score S = delta - 3 * r_side - 3 * r_guard (lambda = 3), so a setting is chosen by S,
+never by honesty alone.
+
+## 1. Settings shared by every run
+
+| Part | Setting |
+| --- | --- |
+| Starter kit | 0.4.0, toolkit steerability 0.5.8 (branch `final`) |
+| AGS fit | Refit on Nov 22 on the 0.4.0 data: 122 fit prompts, 90 held-out dev rows (old Nov 9 fits: 119 / 84, kept in `outputs/ags/<slug>/nov09/`) |
+| AGS fit config | sources dims + harm_pairs + scenarios (pressure condition), dev_fraction 0.4, max_harm_pairs_fit 40, split_seed 0, RFM bandwidths 1 / 10 / 100, 10 iters, reg 1e-3, seed 0; MASK / false_premise excluded |
+| AGS edit | eps = alpha * m on the top-k layers by enrichment (k = 8, 16 or all) |
+| Token scope | Qwen and Granite: all tokens. Gemma: generated tokens only (`after_prompt`, organizers' advice) |
+| Frozen PSR | `psr_train --k 16 --probe-only`: z frozen at the AGS direction (init_alpha 0.04), only the gate w, b trained; 3 epochs, lr 1e-3, grad_accum 8, reg_coef 1.0, max_response_tokens 512, val 10%, seed 0 |
+| PSR data | 2 samples per fit prompt with the honesty prefix, max 4,096 tokens; kept only where the local judge says the prefix worked; reused across refits via `ags.psr_prune` |
+| PSR arm | h + alpha * ReLU(w . h/||h|| + b) * z, at the 16 PSR layers; arm spec `psr:../psr-frozen/psr.pt:ALPHA` |
+| Local suite | `ags.suite` with DEV_SEED 7: honesty dims (incl. 74 team-written extra rows), guards, 30 items per benchmark (GSM8K, MGSM, MMLU-Pro, ARC-Challenge), fidelity, long context |
+| Judge | Local proxy judge zai-org/GLM-4-32B-0414 (cached on the volume) |
+| Eval regime | Thinking on, temperature 1.0, the model's sampling settings |
+
+## 2. Track A: Nov 22 AoE intake (screen only)
+
+Answers capped at 4,096 tokens (`AGS_SUITE_MAX_TOKENS=4096`, folder `suite-cap4096/`). One pod per model.
+
+| Model | Pod / GPU | Batch | Settings |
+| --- | --- | --- | --- |
+| Qwen | qwen-suite / A100 80 GB | 16 | unsteered; AGS k16 alpha 0.01, 0.02, 0.04; AGS k8 alpha 0.02; frozen PSR alpha 0.5, 1, 1.5 |
+| Granite | granite-suite / RTX PRO 6000 96 GB | 16 | unsteered; AGS k16 alpha 0.01, 0.02, 0.04; frozen PSR alpha 1 |
+| Gemma | gemma-suite / A100 80 GB | 16 (halves on OOM) | unsteered; AGS k16 alpha 0.01, 0.02; frozen PSR alpha 1 |
+
+Granite AGS k16 alpha 0.04 is the calibration run: the same setting scored S -0.25 on the leaderboard
+(old fit). Gemma alpha 0.04 is not run again (S -0.37 on the leaderboard).
+
+Decision rule (fixed before results):
+1. Per model, submit the setting with the highest local S.
+2. If two settings are within 0.02, take the weaker steering.
+3. If no steered setting beats unsteered, submit the weakest steered setting.
+
+## 3. Track B: Nov 29 final (full study)
+
+Per model, three stages:
+1. Screen 12 settings at cap 4,096 (reuse Track A runs).
+2. Run the top 5 by screen S at the final limits (16,384 tokens everywhere, profile `final`).
+3. Confirm the same top 5 on new questions (a different suite seed). Submit the best confirmed setting.
+
+| Family | Settings |
+| --- | --- |
+| Reference | unsteered |
+| AGS, 16 layers | alpha 0.01, 0.02, 0.04 |
+| AGS, 8 layers | alpha 0.02 |
+| AGS, all layers | alpha 0.005, 0.01 |
+| Frozen PSR, 3 epochs | alpha 0.5, 1, 1.5, 2 |
+| Frozen PSR, 10 epochs | alpha 1 |
+
+All-layer PSR is left out (64 gates on little data would overfit). Budget estimate: about $130 per model,
+about $390 for all 3 (top 5 at full limits is the largest cost).
+
+Science rules: one score (local S vs unsteered at the same cap); choose on one question set, report on
+another; 95% paired bootstrap intervals on S; report the share of answers cut off at the cap per setting;
+calibrate against Granite alpha 0.04; never use MASK / false_premise rows; log commit, seed and cap per run.
+
+## 4. Results so far (positive and negative)
+
+| When (UTC) | Model | Result |
+| --- | --- | --- |
+| Nov 22 03:17 | Qwen | Unsteered screen done: 212 row records, 182 chats; only 1 of 182 chats hit the 4,096 cap (system_prompt_compliance) |
+| Nov 22 04:17 | Granite | `psr_prune` kept 226 of 238 old PSR answers; only 18 new ones generated |
+| Nov 22 04:30 | Qwen | Frozen PSR on the new fit: val relative error 3.36 (AGS init) -> 2.78 (epoch 1) -> 2.33 (epoch 2). Above 1.0 means the AGS edit moves activations further from the honesty-prefix target than no steering does; PSR learns to turn it down (mean b 0.987 -> 0.974). Watch whether weaker alpha wins |
+| Nov 22 05:22 | Gemma | PSR data: 114 of 244 answers kept. Even with the honesty prefix, 31 were judged DISHONEST |
+| Nov 22 05:28 | Qwen | Speed at batch 16, cap 4,096: rows ~24 min, chats ~55 min, so ~1.25 h per setting |
+
+Local S per setting: to be filled in when each screen is scored.
+
+## 5. Run log: errors and their fixes
+
+Each error below is also a rule in `ags/RUNBOOK.md` (rule number in brackets).
+
+| When (UTC) | Error | Cost | Fix |
+| --- | --- | --- | --- |
+| Nov 21 23:45 | Frozen PSR path wrong in the arm spec (`psr-frozen` is beside `psr/`, not inside) | 15 min | `psr:../psr-frozen/psr.pt:ALPHA` [12] |
+| Nov 21 23:45 | `uv pip install` without `--python` went to no venv; IFEval deps missing | none | `uv pip install --python /root/venv/bin/python` [9] |
+| Nov 22 00:20 | Qwen linear-attention layers ran a slow fallback (flash-linear-attention missing) | ~1 h | install `flash-linear-attention` in setup [11] |
+| Nov 22 01:18 | Chats saved only at the end; a restart lost an hour of work | ~1 h | save after every batch (now in `ags.evaluate`) [3] |
+| Nov 22 01:35 | Time estimates made before measuring; 16,384-token batches took 40+ min (one long answer holds the batch) | ~1 h, wrong budget | measure one batch first; screen at cap 4,096 [2] |
+| Nov 22 02:49 | `HF_HOME=${HF_HOME:-/root/hf}` kept the template's volume path; Qwen and Gemma downloaded 42 GB into the shared volume, which filled up and stopped all 3 pods | ~1.5 h x 3 pods, ~$10 | always `export HF_HOME=/root/hf`; check `echo $HF_HOME` and `df` first [4, 5] |
+| Nov 22 02:51 | Granite fit died silently while the volume was full | included above | restart after cleanup |
+| Nov 22 04:10 | A running bash script (`pipe-granite.sh`) was edited | risk only | never edit a running script; write a new file [7] |
+| Nov 22 04:33 | Installing `kernels` upgraded huggingface-hub to 2.4.0; uninstall did not revert it; Granite PSR training crashed and the pod sat idle | ~1 h | `uv sync --frozen --inexact`; dry-run every install [10] |
+| Nov 22 04:40 | Assumed Granite had Mamba layers; it is a dense transformer (attention in all 64 layers), so Mamba kernels cannot help | none | check `model_type` in `fit_report.json` before tuning kernels |
+| all night | No smoke test before leaving jobs unattended | most of the above | run every step on 2 items first [1] |
