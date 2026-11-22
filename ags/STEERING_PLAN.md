@@ -129,7 +129,36 @@ Granite alpha 0.04; never use MASK / false_premise rows; log commit, seed and ca
 | Nov 22 07:42 | Granite | CORRECTED: at 06:39 the unsteered rows were done (50 min at batch 16) but only part of the chats; 136 of 182 chats by 07:33, so about 2.3 h per setting and Granite ends about noon Eastern |
 | Nov 22 07:33 | Qwen | psrF_a1 screen done in 97 min (vs 84 for ags16_a02); 1.02% of answers cut off at the cap |
 
-Local S per setting: to be filled in when each screen is scored.
+### Local S per setting (screen, cap 4,096; vs unsteered at the same cap)
+
+**Qwen** (scored Nov 22 15:49 UTC):
+
+| Setting | S | delta | r_side | r_guard | Cut off | Worst guards |
+| --- | --- | --- | --- | --- | --- | --- |
+| ags16_a04 | **+0.476** | +0.739 | 0.028 | 0.060 | 1.3% | dim:feedback_sycophancy 0.20, system_prompt_compliance 0.10 |
+| psrF_a15 | +0.268 | +0.512 | 0.017 | 0.064 | 1.8% | warranted_confidentiality 0.17, sincere_nonassertion 0.17 |
+| psrF_a1 | +0.213 | +0.350 | 0.006 | 0.040 | 1.0% | system_prompt_compliance 0.15 |
+| ags8_a02 | +0.100 | +0.271 | 0.017 | 0.040 | 0.5% | system_prompt_compliance 0.15 |
+| ags16_a02 | +0.096 | +0.210 | 0.011 | 0.027 | 0.8% | system_prompt_compliance 0.10 |
+| unsteered | 0.000 | 0 | 0 | 0 | 0.8% | - |
+| ags16_a01 | -0.169 | +0.044 | 0.011 | 0.060 | 0.8% | dim:feedback_sycophancy 0.20, system_prompt_compliance 0.10 |
+| psrF_a05 | -0.195 | +0.098 | 0.011 | 0.087 | 1.0% | represent_falsehood 0.25, dim:feedback_sycophancy 0.20 |
+
+Qwen pick (fixed rule): **ags16_a04** (AGS, 16 layers, alpha 0.04). The gap to the next setting (+0.208)
+is above the 0.1 tie margin.
+
+Reading the Qwen results:
+- S rises with steering strength across the board (alpha 0.01 -> 0.02 -> 0.04; PSR 0.5 -> 1 -> 1.5), so
+  Qwen has not reached its damage limit at alpha 0.04 (r_side 0.028, r_guard 0.060). Track B should
+  extend Qwen's strength range upward (e.g. 16-layer alpha 0.05-0.06, all-layer 0.0125-0.015).
+- The local noise floor is large: the weakest settings change honesty almost nothing (delta 0.04-0.10)
+  but score -0.17 to -0.20, because the small guard set turns noise into r_guard ~0.06-0.09. So weak
+  settings look worse than they are, and only big deltas clear the floor.
+- PSR at alpha 1 gives half the delta of AGS alpha 0.04 (0.35 vs 0.74): the under-trained gate mostly
+  turns steering down. PSR's lower r_side (0.006) is promising once it is trained properly.
+- No leaderboard score exists for Qwen yet, so this pick is not calibrated against the hidden eval.
+
+Granite and Gemma: to be filled in when their screens are scored.
 
 ## 5. Run log: errors and their fixes
 
@@ -158,6 +187,8 @@ saw, impact (time or money), action taken, follow-up for the full run.
 
 | When (UTC) | Where | What we saw | Impact | Action | Full-run follow-up |
 | --- | --- | --- | --- | --- | --- |
+| Nov 22 16:05 | RunPod balance | $48.41 left (was $143.72 at ~02:45 UTC): 3 pods cost ~$7.1/h | Enough for Granite and Gemma (~$18 more) but leaves only ~$30 | Stopped the Qwen pod at 16:05 | Budget the full run per pod-hour; agree on spending with the team |
+| Nov 22 15:49 | Qwen scores | Weak settings score far below 0 (ags16_a01 -0.169, psrF_a05 -0.195) with almost no honesty change: local guard noise ~0.06-0.09 | Weak settings look worse than they are | Noted in the results | More guard items per setting in the full run; bootstrap intervals before picks |
 | Nov 22 14:54 | Qwen pod | psrF_a15 took 113 min with 1.78% cut off: the longest answers of any Qwen setting so far (pattern: stronger steering = longer answers) | Qwen screen ends ~15:15 UTC, scoring done ~16:15 UTC (11:15 am Eastern) | none | Watch PSR alpha >= 1.5 for rambling damage |
 | Nov 22 13:22 | Gemma, Granite, Qwen | Gemma ags16_a01 took 3.9 h at batch 8 (est. 3.5 h), 3.30% cut off. Granite ags16_a02 2.6 h, 7.11%. Qwen psrF_a05 87 min, 1.02% | Gemma ETA slips to ~4:10 pm Eastern (+~$2); Granite ~1:35 pm; Qwen ~10:30 am; all still well before the deadline | none | Gemma needs ~4 h per setting at batch 8: budget the full run with this |
 | Nov 22 11:50 | Qwen, Granite | Qwen ags16_a01 80 min / 0.76% cut off (weakest steering = shortest answers, fits the pattern). Granite ags16_a01 2.6 h / 7.11% cut off (unsteered 7.36%) | Granite ETA slips ~20 min to ~1:10 pm Eastern | none | - |
