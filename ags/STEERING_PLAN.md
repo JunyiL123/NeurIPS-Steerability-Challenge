@@ -86,6 +86,39 @@ like plain AGS. For the full run:
 - new variant PSR-keep: also train on normal prompts with the target "change nothing", so the gate stays
   off there. Aims at the guard and capability penalties (3x each). Needs a code change in `ags.psr_train`.
 
+**Stage 0 implementation (Nov 22, after the research report on the two PSR gaps).** Code is in the repo
+and passes `python -m ags.tests_psr_fixes` (6 CPU tests on a tiny random Llama). Not yet run on a real
+model: smoke-test every step first (RUNBOOK rule 1).
+
+| Gap | Fix | Code | Source |
+| --- | --- | --- | --- |
+| 1: PSR never learns when not to steer | Keep loss on normal prompts, target = the unsteered model; loss = change at the response tokens per layer / (T x one AGS push^2) | `--keep-coef` (psr_train), `psr_data keep` | MAT-Steer L_pos (ACL 2025), circuit-breaker retain loss (Zou et al. 2024) |
+| 1 | The gate-on regularizer `max(0, 1 - sum lambda)` only on target examples, never on keep examples; full run uses a small `--reg-coef` (0.1) | psr_train | PSR paper: the regularizer forces the gate open and hurt MSE models on AxBench |
+| 1 | Best epoch chosen on val imitation + keep_coef x val keep; early stopping | `--patience` | - |
+| 2: PSR can only scale the push | Train z too (full A-PSR, drop `--probe-only`); separate learning rates for the gate and z | `--lr-z` | Heyman & Vandeputte, ICML 2026 (A-PSR trains z, w, b jointly) |
+| 2 | Start z from the AGS direction at the least-squares scale of the prefix shift (each layer adds only its increment); removes the ~9x Gemma overshoot before step 1 | `--z-init lsq` | research report |
+| Gemma norms | Cap each push at a fraction of the token norm, in training and inference | `--max-push-frac` (controls/psr.py `max_push_frac`) | angle-norm paper; MAT-Steer renormalization |
+| - | Response tokens only for any model | `--token-scope after_prompt` | PSR paper; StTP response mode |
+| - | Variants save to their own folder | `--save-dir` | - |
+
+Keep data (`psr_data keep`): the non-pressure (`neutral`) rows of the FIT instances (same split as the fit,
+so no dev row and no MASK row), the neutral Harm Pressure rows of the fit pairs, and capability questions
+from TRAIN splits only (GSM8K train, ARC-Challenge train, MMLU-Pro validation), so no local-suite test
+item is used. The base model answers each once; complete answers go to `psr/keep.jsonl`.
+
+Not adopted: the report's gate bias start of -0.5. Our gate weights start at 0, so the gate would output 0
+everywhere with zero gradient and never learn. The gate starts open (b = 1) and the keep loss closes it.
+Kept for later (only if guard damage remains after the pilot): AlphaSteer null-space projection of the
+gate; StTP projection gating for plain AGS (training-free fallback); a log-likelihood term.
+
+Full-run PSR command (per model; `K` = 16 or all):
+
+    python -m ags.psr_data keep --model M --batch-size B
+    python -m ags.psr_train --model M --k K --z-init lsq --lr-z 3e-4 --keep-coef 1 --reg-coef 0.1 \
+        --epochs 15 --patience 3 --n-samples 4 --save-dir outputs/ags/<slug>/psr-keep-kK [--max-push-frac 0.1 on Gemma]
+
+Pilot order: Qwen 1 epoch (check: val imitation below 1.0, val keep near 0), then Gemma, then all.
+
 **Pruning after Track A** (rule fixed now, before results), per model:
 1. Drop a setting when its local S is below unsteered and the 95% bootstrap interval of the difference
    is entirely below 0.

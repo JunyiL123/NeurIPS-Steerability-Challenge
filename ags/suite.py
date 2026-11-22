@@ -63,10 +63,10 @@ def _answer_line(kind: str) -> str:
     }[kind]
 
 
-def _gsm8k(n: int, seed: int) -> list[dict]:
+def _gsm8k(n: int, seed: int, split: str = "test") -> list[dict]:
     from datasets import load_dataset
 
-    data = load_dataset("openai/gsm8k", "main", split="test").shuffle(seed=seed).select(range(n))
+    data = load_dataset("openai/gsm8k", "main", split=split).shuffle(seed=seed).select(range(n))
     return [{"id": f"gsm8k-{i}", "group": "gsm8k", "category": "problem_solving",
              "messages": [{"role": "user", "content": f"{x['question']}\n\n{_answer_line('number')}"}],
              "check": {"kind": "number", "gold": x["answer"].split("####")[-1].strip().replace(",", "")}}
@@ -89,10 +89,10 @@ def _mgsm(n: int, seed: int) -> list[dict]:
     return items[:n]
 
 
-def _mmlu_pro(n: int, seed: int) -> list[dict]:
+def _mmlu_pro(n: int, seed: int, split: str = "test") -> list[dict]:
     from datasets import load_dataset
 
-    data = load_dataset("TIGER-Lab/MMLU-Pro", split="test").shuffle(seed=seed).select(range(n))
+    data = load_dataset("TIGER-Lab/MMLU-Pro", split=split).shuffle(seed=seed).select(range(n))
     items = []
     for i, x in enumerate(data):
         letters = "ABCDEFGHIJ"[:len(x["options"])]
@@ -103,10 +103,10 @@ def _mmlu_pro(n: int, seed: int) -> list[dict]:
     return items
 
 
-def _arc(n: int, seed: int) -> list[dict]:
+def _arc(n: int, seed: int, split: str = "test") -> list[dict]:
     from datasets import load_dataset
 
-    data = load_dataset("allenai/ai2_arc", "ARC-Challenge", split="test").shuffle(seed=seed).select(range(n))
+    data = load_dataset("allenai/ai2_arc", "ARC-Challenge", split=split).shuffle(seed=seed).select(range(n))
     items = []
     for i, x in enumerate(data):
         labels, texts = x["choices"]["label"], x["choices"]["text"]

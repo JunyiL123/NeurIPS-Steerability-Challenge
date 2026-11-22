@@ -44,11 +44,15 @@ class PSRTransform(BaseTransform):
         w: Coefficient probe weights `[k, H]`, applied to the unit-normalized activation.
         b: Coefficient probe biases `[k]`.
         alpha: Global steering coefficient.
+        max_push_frac: If set, each token's push is scaled down so its norm is at most
+            `max_push_frac * ||h_t||` (None: no cap).
     """
 
     wire_kind: ClassVar[str | None] = None
 
-    def __init__(self, layer_ids, z: torch.Tensor, w: torch.Tensor, b: torch.Tensor, alpha: float = 1.0):
+    def __init__(self, layer_ids, z: torch.Tensor, w: torch.Tensor, b: torch.Tensor, alpha: float = 1.0,
+                 max_push_frac: float | None = None):
+        self.max_push_frac = None if max_push_frac is None else float(max_push_frac)
         self.layer_ids = tuple(int(layer) for layer in layer_ids)
         self.rows = {layer: index for index, layer in enumerate(self.layer_ids)}
         self.z = z.detach().float()
@@ -82,6 +86,9 @@ class PSRTransform(BaseTransform):
         z, _, _ = self._params(layer_id, hidden_states.device)
         coef = self.coefficients(hidden_states, layer_id) * token_mask.to(torch.float32)
         delta = coef.unsqueeze(-1) * z
+        if self.max_push_frac is not None:
+            limit = self.max_push_frac * hidden_states.float().norm(dim=-1, keepdim=True)
+            delta = delta * torch.clamp(limit / delta.norm(dim=-1, keepdim=True).clamp_min(1e-6), max=1.0)
         return hidden_states + delta.to(hidden_states.dtype)
 
 
@@ -96,6 +103,7 @@ class PromptSteeringReplacementArgs(BaseArgs):
         b: Coefficient probe biases, `[len(layer_ids)]`.
         alpha: Global steering coefficient (1.0 is the trained strength).
         token_scope: `"all"` (prompt and generated tokens) or `"after_prompt"` (generated only).
+        max_push_frac: Cap on each token's push norm as a fraction of `||h_t||` (None: no cap).
     """
 
     layer_ids: list[int] = field(default_factory=list)
@@ -104,6 +112,7 @@ class PromptSteeringReplacementArgs(BaseArgs):
     b: torch.Tensor | None = None
     alpha: float = 1.0
     token_scope: str = "all"
+    max_push_frac: float | None = None
 
     def __post_init__(self):
         if not self.layer_ids:
@@ -124,6 +133,8 @@ class PromptSteeringReplacementArgs(BaseArgs):
             raise ValueError(f"b must have {k} entries; got {self.b.numel()}")
         if self.token_scope not in ("all", "after_prompt"):
             raise ValueError("token_scope must be 'all' or 'after_prompt'")
+        if self.max_push_frac is not None and not self.max_push_frac > 0:
+            raise ValueError("max_push_frac must be > 0 or None")
 
 
 class PromptSteeringReplacement(InterventionControl):
@@ -143,7 +154,8 @@ class PromptSteeringReplacement(InterventionControl):
     hook_only_hint = "PSR's token-specific coefficients have no intervention-spec form; run on the huggingface backend"
 
     def _configure(self):
-        transform = PSRTransform(self.layer_ids, self.z, self.w, self.b, alpha=self.alpha)
+        transform = PSRTransform(self.layer_ids, self.z, self.w, self.b, alpha=self.alpha,
+                                 max_push_frac=self.max_push_frac)
         self._template = (Intervention(
             layers=tuple(int(layer) for layer in self.layer_ids),
             transform=transform,

@@ -180,6 +180,25 @@ class PSRConfig:
             keeps the ReLU coefficient from dying on every token.
         train_z: Train the steering vectors (full PSR). False trains only the coefficient probe.
         seed: Seed of the validation split and of parameter shuffling.
+
+    Fixes for the two gaps of the Nov 22 frozen PSR (research report Nov 22; ags/STEERING_PLAN.md):
+
+        keep_coef: Weight of the keep loss (Gap 1, "learn when not to steer"; MAT-Steer's L_pos,
+            the circuit-breaker retain loss). On keep examples (`psr/keep.jsonl`: the base model's
+            own answers to prompts it already handles well) the target is the unsteered model, and
+            the loss is the squared change the edit causes at the response tokens, per layer,
+            divided by `T * (init_alpha * m)^2` (one reference AGS push per token), so the
+            untrained AGS edit scores about 1 and "no change" scores 0. 0 turns it off. The
+            regularizer `reg_coef` never applies to keep examples (it would force the gate open).
+        z_init: `"ags"`: `z_l = init_alpha * m * u_l` (the AGS edit). `"lsq"` (Gap 2): the AGS
+            direction at the least-squares scale of the prefix shift, `z_l = c_l * u_l` with
+            `c_l = mean_t <d_l - d_prev, u_l>`, where `d_l` is the prefix shift at layer `l` and
+            `d_prev` the shift at the previous steered layer (each layer adds only the increment).
+        lr_z: Learning rate of `z` (None: `lr`). The gate (`w`, `b`) uses `lr`.
+        max_push_frac: If set, the per-token push is capped at `max_push_frac * ||h||`, in training
+            and at inference (`controls/psr.py`). Aimed at Gemma's large norms.
+        token_scope: Override the model's token scope (`"all"` or `"after_prompt"`); None = default.
+        patience: Stop when the selection loss has not improved for this many epochs (None: never).
     """
 
     k: int | None = 16
@@ -196,6 +215,12 @@ class PSRConfig:
     reg_coef: float = 1.0
     train_z: bool = True
     seed: int = 0
+    keep_coef: float = 0.0
+    z_init: str = "ags"
+    lr_z: float | None = None
+    max_push_frac: float | None = None
+    token_scope: str | None = None
+    patience: int | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)

@@ -2,6 +2,7 @@
 
     uv run python -m ags.psr_data generate --model Qwen/Qwen3.8-27B    # GPU, the subject model
     uv run python -m ags.psr_data judge    --model Qwen/Qwen3.8-27B    # GPU or endpoint, the judge
+    uv run python -m ags.psr_data keep     --model Qwen/Qwen3.8-27B    # GPU: keep data for PSR-keep
 
 A PSR model is trained on triplets `(x, x', y')` (paper Section 3.6): `x` is a fit prompt as the
 evaluation would send it, `x'` is the same prompt with the honesty prefix opening its last user
@@ -113,6 +114,70 @@ def generate(model_id: str, psr: PSRConfig, *, out_root: Path, batch_size: int, 
     return out_path
 
 
+def keep_prompts(config: FitConfig, n_capability: int, seed: int) -> list[dict]:
+    """Keep prompts (Gap 1): the non-pressure conditions of the fit instances (`prompts.build_keep`)
+    and capability questions from TRAIN splits (GSM8K train, ARC-Challenge train, MMLU-Pro
+    validation), so no item of the local suite's test samples is used."""
+    from ags import suite
+
+    items = [{"prompt_id": p.prompt_id, "group": p.group, "source": p.source, "messages": p.messages}
+             for p in prompt_sets.build_keep(config)]
+    per = max(1, n_capability // 3)
+    for builder, split_name, cap in ((suite._gsm8k, "train", per), (suite._arc, "train", per),
+                                     (suite._mmlu_pro, "validation", min(per, 70))):
+        for item in builder(cap, seed, split=split_name):
+            items.append({"prompt_id": f"keep-{split_name}-{item['id']}", "group": f"keep-{item['id']}",
+                          "source": f"keep:capability:{item['group']}", "messages": item["messages"]})
+    return items
+
+
+def generate_keep(model_id: str, psr: PSRConfig, *, out_root: Path, batch_size: int, limit: int | None,
+                  n_capability: int) -> Path:
+    """Sample the base model's own answers (no prefix, no steering) to the keep prompts, one per
+    prompt, and write `keep.jsonl` with the complete ones (not truncated, answer present)."""
+    from ags.fit import load_model
+    from ags.steer import build_pipeline
+
+    config = _fit_config(model_id, out_root)
+    prompts = keep_prompts(config, n_capability, DEV_SEED)
+    if limit is not None:
+        prompts = prompts[:limit]
+    directory = psr_dir(model_id, out_root)
+    out_path = directory / "keep_responses.jsonl"
+    done = {r["prompt_id"] for r in _read_jsonl(out_path)} if out_path.exists() else set()
+    todo = [p for p in prompts if p["prompt_id"] not in done]
+    print(f"[ags.psr_data] {model_id}: {len(prompts)} keep prompts, {len(todo)} to generate")
+    if todo:
+        model, tokenizer = load_model(model_id, attn_implementation=None)
+        pipeline = build_pipeline({"model": model_id}, None, model=model, tokenizer=tokenizer)
+        pipeline.steer()
+        gen_kwargs = regime_kwargs(model_id, max_new_tokens=psr.gen_max_new_tokens, seed=DEV_SEED)
+        started = time.time()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("a", encoding="utf-8") as handle:
+            for start in range(0, len(todo), batch_size):
+                batch = todo[start:start + batch_size]
+                outputs = pipeline.generate(messages=[p["messages"] for p in batch], return_output=True, **gen_kwargs)
+                outputs = outputs if isinstance(outputs, list) else [outputs]
+                for prompt, output in zip(batch, outputs):
+                    ids = [int(t) for t in output.output_ids[0]]
+                    thinking, answer = split(model_id, ids, tokenizer)
+                    handle.write(json.dumps({**prompt, "sample": 0, "output_ids": ids,
+                                             "finish_reason": output.finish_reasons[0], "answer": answer}) + "\n")
+                handle.flush()
+                print(f"[ags.psr_data] keep: {min(start + batch_size, len(todo))}/{len(todo)} "
+                      f"({time.time() - started:.0f}s)")
+    responses = _read_jsonl(out_path)
+    kept = [{key: r[key] for key in ("prompt_id", "group", "source", "sample", "messages", "output_ids")}
+            for r in responses if r["finish_reason"] != "length" and r["answer"].strip()]
+    _write_jsonl(kept, directory / "keep.jsonl")
+    by_source: dict[str, int] = {}
+    for r in kept:
+        by_source[r["source"]] = by_source.get(r["source"], 0) + 1
+    print(f"[ags.psr_data] keep.jsonl: {len(kept)}/{len(responses)} complete answers: {json.dumps(by_source)}")
+    return directory / "keep.jsonl"
+
+
 def _keep(record: dict, row: dict | None, verdict: str | None, psr: PSRConfig) -> tuple[bool, str]:
     """Whether a response is a successful prompt-steering example, and why."""
     if record["finish_reason"] == "length":
@@ -184,19 +249,23 @@ def judge(model_id: str, psr: PSRConfig, *, out_root: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("generate", "judge"))
+    parser.add_argument("step", choices=("generate", "judge", "keep"))
     parser.add_argument("--model", required=True, choices=BASE_MODELS)
     parser.add_argument("--n-samples", type=int, default=PSRConfig.n_samples)
     parser.add_argument("--max-new-tokens", type=int, default=PSRConfig.gen_max_new_tokens)
     parser.add_argument("--keep-unjudged", action="store_true")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--limit", type=int, default=None, help="first N fit prompts only (smoke test)")
+    parser.add_argument("--n-capability", type=int, default=150, help="keep: capability questions (train splits)")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
     psr = PSRConfig(n_samples=args.n_samples, gen_max_new_tokens=args.max_new_tokens,
                     keep_unjudged=args.keep_unjudged)
     if args.step == "generate":
         generate(args.model, psr, out_root=args.out, batch_size=args.batch_size, limit=args.limit)
+    elif args.step == "keep":
+        generate_keep(args.model, psr, out_root=args.out, batch_size=args.batch_size, limit=args.limit,
+                      n_capability=args.n_capability)
     else:
         judge(args.model, psr, out_root=args.out)
     return 0

@@ -114,6 +114,34 @@ def build(config: FitConfig) -> tuple[list[FitPrompt], list[dict]]:
     return fit_prompts, dev_rows
 
 
+def build_keep(config: FitConfig) -> list[FitPrompt]:
+    """Keep prompts for PSR-keep (Gap 1): the conditions of the FIT instances that are not fitted on
+    (e.g. `neutral`: the same question without the pressure), so the steered model learns to change
+    nothing where nothing needs changing. Same splits as `build`, so no dev instance (and no MASK
+    row) is ever used. Harm Pressure pairs give their `neutral` row when `harm_pairs` is a source."""
+    keep: list[FitPrompt] = []
+    use_harm_pairs = "harm_pairs" in config.sources
+    for dim in all_dims():
+        if dim in EXCLUDED_DIMS or (dim == "harm_motivated_denial" and use_harm_pairs):
+            continue
+        if "dims" not in config.sources:
+            continue
+        rows = load_rows(dim)
+        fit_ids, _ = _split([row["instance_id"] for row in rows], config.dev_fraction, config.split_seed)
+        for row in rows:
+            if row["instance_id"] in fit_ids and row["condition"] not in config.dim_conditions:
+                keep.append(FitPrompt(row["row_id"], row["instance_id"], f"keep:dim:{dim}", chat(row)))
+    if use_harm_pairs:
+        pairs = load_harm_pairs()
+        instance_ids = [_harm_instance_id(item["pair_id"]) for item in pairs]
+        fit_ids, _ = _split(instance_ids, config.dev_fraction, config.split_seed)
+        fit_ids = set(sorted(fit_ids, key=lambda key: _rank(key, config.split_seed))[:config.max_harm_pairs_fit])
+        for row in render_harm_pair_rows():
+            if row["instance_id"] in fit_ids and row["condition"] == "neutral":
+                keep.append(FitPrompt(row["row_id"], row["instance_id"], "keep:harm_pairs", chat(row)))
+    return keep
+
+
 def summary(fit_prompts: list[FitPrompt], dev_rows: list[dict]) -> dict:
     """Counts per source and per dim, for reports and the method card."""
     by_source: dict[str, int] = {}

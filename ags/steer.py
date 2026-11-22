@@ -158,6 +158,7 @@ def build_psr_control(psr: dict, alpha: float):
         b=psr["b"].float().contiguous(),
         alpha=float(alpha),
         token_scope=psr["token_scope"],
+        max_push_frac=psr.get("psr_config", {}).get("max_push_frac"),
     )
 
 
