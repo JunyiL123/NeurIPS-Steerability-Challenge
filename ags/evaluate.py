@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -36,7 +37,9 @@ UNSTEERED = "unsteered"
 
 
 def suite_dir(model_id: str, root: Path = AGS_DIR) -> Path:
-    return model_dir(model_id, root) / "suite"
+    """Full-ceiling records go to `suite/`; a screening pass (AGS_SUITE_MAX_TOKENS=N) to `suite-capN/`."""
+    limit = os.environ.get("AGS_SUITE_MAX_TOKENS")
+    return model_dir(model_id, root) / (f"suite-cap{int(limit)}" if limit else "suite")
 
 
 def load_suite(model_id: str, root: Path, n_bench: int) -> dict:

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 
 from starterkit import max_new_tokens
@@ -191,7 +192,11 @@ def build(fit_config: FitConfig, *, seed: int, n_bench: int = 30) -> dict:
 
 
 def ceiling(suite: str) -> int:
-    return max_new_tokens(PROFILE, suite)
+    """The eval's token ceiling for `suite`. AGS_SUITE_MAX_TOKENS lowers it for a cheap screening
+    pass (records then go to their own folder, see `ags.evaluate.suite_dir`)."""
+    cap = max_new_tokens(PROFILE, suite)
+    limit = int(os.environ.get("AGS_SUITE_MAX_TOKENS") or 0)
+    return min(cap, limit) if limit else cap
 
 
 # ---------------------------------------------------------------------------------------------
