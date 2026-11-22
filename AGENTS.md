@@ -1,5 +1,8 @@
 # AGENTS.md
 
+> **Before any RunPod work, read `ags/RUNBOOK.md`.** It lists rules from mistakes that already cost us hours (model downloads filling the shared volume, editing running scripts, unmeasured time estimates).
+
+
 ## What this repository is
 
 The starter kit for the steerability challenge. It contains the organizers' baselines as
