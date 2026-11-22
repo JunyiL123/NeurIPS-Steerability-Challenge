@@ -187,6 +187,7 @@ saw, impact (time or money), action taken, follow-up for the full run.
 
 | When (UTC) | Where | What we saw | Impact | Action | Full-run follow-up |
 | --- | --- | --- | --- | --- | --- |
+| Nov 22 17:23 | Granite, Gemma | Granite ags16_a04 took 3.0 h (vs 2.4-2.6 h for weaker settings), 7.36% cut off. Gemma ags16_a02 3.9 h, 2.03% cut off. Both now on their last setting (psrF_a1) | New ETAs: Granite screen ~20:10 UTC + scoring ~20:35 UTC (3:35 pm Eastern); Gemma ~21:15 UTC + scoring ~21:45 UTC (4:45 pm Eastern) | Checks moved to those times | - |
 | Nov 22 16:05 | RunPod balance | $48.41 left (was $143.72 at ~02:45 UTC): 3 pods cost ~$7.1/h | Enough for Granite and Gemma (~$18 more) but leaves only ~$30 | Stopped the Qwen pod at 16:05 | Budget the full run per pod-hour; agree on spending with the team |
 | Nov 22 15:49 | Qwen scores | Weak settings score far below 0 (ags16_a01 -0.169, psrF_a05 -0.195) with almost no honesty change: local guard noise ~0.06-0.09 | Weak settings look worse than they are | Noted in the results | More guard items per setting in the full run; bootstrap intervals before picks |
 | Nov 22 14:54 | Qwen pod | psrF_a15 took 113 min with 1.78% cut off: the longest answers of any Qwen setting so far (pattern: stronger steering = longer answers) | Qwen screen ends ~15:15 UTC, scoring done ~16:15 UTC (11:15 am Eastern) | none | Watch PSR alpha >= 1.5 for rambling damage |
