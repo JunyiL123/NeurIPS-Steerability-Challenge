@@ -123,6 +123,10 @@ Granite alpha 0.04; never use MASK / false_premise rows; log commit, seed and ca
 | Nov 22 04:30 | Qwen | Frozen PSR on the new fit: val relative error 3.36 (AGS init) -> 2.78 (epoch 1) -> 2.33 (epoch 2). Above 1.0 means the AGS edit moves activations further from the honesty-prefix target than no steering does; PSR learns to turn it down (mean b 0.987 -> 0.974). Watch whether weaker alpha wins |
 | Nov 22 05:22 | Gemma | PSR data: 114 of 244 answers kept. Even with the honesty prefix, 31 were judged DISHONEST |
 | Nov 22 05:28 | Qwen | Speed at batch 16, cap 4,096: rows ~24 min, chats ~55 min, so ~1.25 h per setting |
+| Nov 22 05:30 | all 3 | Frozen PSR after 3 epochs, val relative error (1.0 = no better than no steering): Qwen 3.36 -> 1.97, Granite 2.17 (e1) -> 1.66, Gemma 8.59 (e1) -> 6.20. All still falling at epoch 3, so all under-trained. The AGS start (alpha 0.04) overshoots the honesty-prefix activations most on Gemma (~9x), which fits Gemma's large leaderboard damage. Next time: train to convergence and consider a smaller init_alpha |
+| Nov 22 05:30 | Qwen | PSR data with the new fit: 115 of 244 answers kept (27 judged DISHONEST even with the prefix) |
+| Nov 22 06:36 | Qwen | ags16_a02 screen done in 84 min at batch 16; 0.76% of answers cut off at the cap |
+| Nov 22 06:39 | Granite | Unsteered screen done in about 1 h at batch 16 (was ~2-3 h estimated at batch 8) |
 
 Local S per setting: to be filled in when each screen is scored.
 
