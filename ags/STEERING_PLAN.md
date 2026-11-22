@@ -73,7 +73,7 @@ on all layers. (The first draft, the 12 names in section 1a, is replaced by this
 `ags.psr_cosine` (no training, ~20 min per model): per layer, the cosine between the AGS direction and
 the shift the honesty prefix causes, and `best_err`, the lowest relative error a per-token scale along
 the AGS direction can reach. If `best_err` stays near 1, frozen PSR (scale only) cannot imitate the
-prefix: then train `z` too (`--train-z`) or start `z` from the mean prefix shift. Gemma: run Nov 22
+prefix: then train `z` too (full PSR: drop `--probe-only`) or start `z` from the mean prefix shift. Gemma: run Nov 22
 after its Track A screen; Qwen and Granite: at the start of the full run.
 
 **Stage 0. Make PSR work before testing it.** Track A PSR stopped at 3 epochs while val error was still
