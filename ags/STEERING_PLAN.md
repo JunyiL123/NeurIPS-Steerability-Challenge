@@ -147,3 +147,19 @@ Each error below is also a rule in `ags/RUNBOOK.md` (rule number in brackets).
 | Nov 22 04:33 | Installing `kernels` upgraded huggingface-hub to 2.4.0; uninstall did not revert it; Granite PSR training crashed and the pod sat idle | ~1 h | `uv sync --frozen --inexact`; dry-run every install [10] |
 | Nov 22 04:40 | Assumed Granite had Mamba layers; it is a dense transformer (attention in all 64 layers), so Mamba kernels cannot help | none | check `model_type` in `fit_report.json` before tuning kernels |
 | all night | No smoke test before leaving jobs unattended | most of the above | run every step on 2 items first [1] |
+
+## 6. Anomaly log (from Nov 22, 02:15 Eastern onward)
+
+Rule: write every anomaly here **as soon as it is seen**, even small or harmless ones, then act on it.
+An anomaly is anything that differs from what we expected: an error or warning, a slower or faster step,
+an odd number, a pod or teammate change, a budget surprise. Columns: when (UTC), pod or model, what we
+saw, impact (time or money), action taken, follow-up for the full run.
+
+| When (UTC) | Where | What we saw | Impact | Action | Full-run follow-up |
+| --- | --- | --- | --- | --- | --- |
+| Nov 22 06:27 | Gemma pod | CUDA out of memory at batch 16 in the chat part (long answers); the row part fit at batch 16 (42 min) | ~8 min lost; the rest of Gemma runs at batch 8, ETA moves from ~9 am to ~2 pm Eastern, ~+$11 | `screen.sh` retried at batch 8 by itself at 06:35; left running | Use a separate batch size for rows (16) and chats (8) on Gemma; measure KV memory on one long batch first |
+| Nov 22 05:30 | all 3 | Frozen PSR val error still above 1.0 and falling after 3 epochs (Qwen 1.97, Granite 1.66, Gemma 6.20) | PSR settings may act almost like plain AGS | Keep running (Track A rules fixed) | Train to convergence; smaller init_alpha (see Track B) |
+| Nov 22 05:35 | Gemma pod | "allenai/ai2_arc couldn't be found on the Hub, using the cached version" | none (cache used) | none | On a new pod without the cache the suite build would fail: pre-cache the benchmark datasets in setup, or give the pod HF access |
+| Nov 22 all night | all pods | "unauthenticated requests to the HF Hub" warning | none so far | none | Rate limits can slow or break downloads; plan HF access for the full run |
+| Nov 22 02:50 | RunPod account | A teammate (Jl7681) started new pods (gemma-psr-smoke-*) on the shared account and credit | Shared balance drains faster | Told Quang | Check the balance at every check; agree on a budget split with the team |
+| Nov 22 06:36 | Qwen pod | ags16_a02 took 84 min vs ~75 min estimated | ~10% slower | none | Budget 1.4 h per Qwen setting at cap 4,096 |

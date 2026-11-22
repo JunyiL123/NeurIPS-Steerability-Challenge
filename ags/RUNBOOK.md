@@ -58,3 +58,9 @@ already cost us hours or money (Nov 21–22, 2026).
 16. **Fix the rules before you see results:** the scoring formula, the decision rule and the split
     between choosing and reporting. See the plan doc (Track A and Track B).
 17. **Never use MASK / `false_premise` rows** for training or for choosing settings.
+
+## Logging
+
+18. **Log every anomaly the moment you see it** in `ags/STEERING_PLAN.md` section 6 and in the team plan
+    doc (when, where, what, impact, action, full-run follow-up), then fix it. Small oddities (a warning,
+    a slower step, an odd number) are logged too: they are the cheapest time to catch a problem.
