@@ -158,6 +158,8 @@ saw, impact (time or money), action taken, follow-up for the full run.
 
 | When (UTC) | Where | What we saw | Impact | Action | Full-run follow-up |
 | --- | --- | --- | --- | --- | --- |
+| Nov 22 10:18 | Qwen pod | Time and cut-offs grow with steering: unsteered -, ags16_a02 84 min / 0.76%, psrF_a1 97 min / 1.02%, ags16_a04 103 min / 1.27% | Stronger steering makes answers longer (a sign of rambling, a damage risk); ETA Qwen ~10:40 am Eastern | none | Track answer length per setting; it is a cheap early damage signal |
+| Nov 22 10:18 | Gemma pod | Unsteered done in 2.85 h incl. the OOM restart; 3.05% cut off at the cap | ETA Gemma ~1:20 pm Eastern | none | - |
 | Nov 22 08:02 | Granite pod | Unsteered screen: 7.36% of answers cut off at the 4,096 cap (Qwen: 0.76-1.02%); took 2.4 h | The cap hits Granite much harder, so Granite's local S is less reliable: a setting that makes answers longer or shorter moves S through the cap, not through honesty or capability | Keep running; report the cut-off share next to every Granite S | Full run: higher screen cap for Granite (e.g. 8,192), or score Granite only on its full-limit runs |
 | Nov 22 07:42 | my report | At 06:39 I reported Granite's unsteered screen as done after seeing its files exist; the chat file was only partly written | Wrong ETA given to Quang (10 am instead of ~noon) | Corrected here and in the doc | Report progress from line counts (rows 212, chats 182 per setting), never from file existence |
 | Nov 22 07:42 | ETAs | Qwen ~1.5 h per setting (PSR settings slower), Granite ~2.3 h, Gemma ~3.5 h at batch 8 | Finish: Qwen ~10 am, Granite ~noon, Gemma ~2:30 pm Eastern, then ~1 h scoring each | none | Use these speeds for the full-run budget |
