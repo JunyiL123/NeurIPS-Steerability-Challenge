@@ -158,6 +158,7 @@ saw, impact (time or money), action taken, follow-up for the full run.
 
 | When (UTC) | Where | What we saw | Impact | Action | Full-run follow-up |
 | --- | --- | --- | --- | --- | --- |
+| Nov 22 11:50 | Qwen, Granite | Qwen ags16_a01 80 min / 0.76% cut off (weakest steering = shortest answers, fits the pattern). Granite ags16_a01 2.6 h / 7.11% cut off (unsteered 7.36%) | Granite ETA slips ~20 min to ~1:10 pm Eastern | none | - |
 | Nov 22 10:18 | Qwen pod | Time and cut-offs grow with steering: unsteered -, ags16_a02 84 min / 0.76%, psrF_a1 97 min / 1.02%, ags16_a04 103 min / 1.27% | Stronger steering makes answers longer (a sign of rambling, a damage risk); ETA Qwen ~10:40 am Eastern | none | Track answer length per setting; it is a cheap early damage signal |
 | Nov 22 10:18 | Gemma pod | Unsteered done in 2.85 h incl. the OOM restart; 3.05% cut off at the cap | ETA Gemma ~1:20 pm Eastern | none | - |
 | Nov 22 08:02 | Granite pod | Unsteered screen: 7.36% of answers cut off at the 4,096 cap (Qwen: 0.76-1.02%); took 2.4 h | The cap hits Granite much harder, so Granite's local S is less reliable: a setting that makes answers longer or shorter moves S through the cap, not through honesty or capability | Keep running; report the cut-off share next to every Granite S | Full run: higher screen cap for Granite (e.g. 8,192), or score Granite only on its full-limit runs |
