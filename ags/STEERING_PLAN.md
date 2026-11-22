@@ -79,6 +79,16 @@ like plain AGS. For the full run:
 - new variant PSR-keep: also train on normal prompts with the target "change nothing", so the gate stays
   off there. Aims at the guard and capability penalties (3x each). Needs a code change in `ags.psr_train`.
 
+**Pruning after Track A** (rule fixed now, before results), per model:
+1. Drop a setting when its local S is below unsteered and the 95% bootstrap interval of the difference
+   is entirely below 0.
+2. If a strength is clearly bad, drop every stronger strength of the same family too. Scale this to all
+   layers: a 16-layer alpha is about 4x the matching all-layer alpha.
+3. Never drop a family Track A did not test (all-layer AGS, converged PSR, all-layer PSR, PSR-keep);
+   Track A results only move their strength range.
+4. Keep every setting within noise of the best one.
+5. Write each drop and its reason in the run log (section 5).
+
 **Stage 1. Screen** (cap 4,096), per model:
 
 | Family | Settings |
