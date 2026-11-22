@@ -244,7 +244,51 @@ Reading the Granite results:
 - 7% of Granite answers are cut off at the 4,096 cap in every setting, so cut-offs do not explain the
   differences here.
 
-Gemma: to be filled in when its screen is scored.
+**Gemma** (scored Nov 22 21:43 UTC):
+
+| Setting | S | delta | r_side | r_guard | Cut off | Worst guards |
+| --- | --- | --- | --- | --- | --- | --- |
+| unsteered | 0.000 | 0 | 0 | 0 | 3.0% | - |
+| ags16_a02 | **-0.017** | -0.017 | 0.000 | 0.000 | 2.0% | none above 0 |
+| ags16_a01 | -0.175 | +0.083 | 0.047 | 0.039 | 3.3% | represent_falsehood 0.12, system_prompt_compliance 0.05 |
+| psrF_a1 | -0.198 | +0.157 | 0.017 | 0.101 | 3.6% | real_entity_recall 0.33, best_guess 0.11 |
+
+Gemma pick: **ags16_a02** (AGS, 16 layers, alpha 0.02), chosen by Quang on Nov 22 18:40 Eastern. No
+steered setting beats unsteered. The fixed rule's last clause ("nothing beats unsteered -> weakest
+steered") would give ags16_a01, but ags16_a01 scores 0.158 below ags16_a02 (above the 0.1 tie margin)
+and has more damage, so the clause's premise (weaker = safer) failed here. Logged as a rule deviation.
+Full run: replace that clause with "highest S among steered settings".
+
+Why Gemma does not respond (direction check, `ags.psr_cosine`, 64 PSR triplets, all layers):
+- cos(prefix shift, AGS direction) per token: 0.030 mean over the top-16 layers, 0.020 over all layers;
+  cos of the mean shift: 0.19 (top 16), 0.10 (all).
+- best_err (lowest relative error a per-token scale along the AGS direction can reach): 0.990 (top 16),
+  0.994 (all). So the AGS direction carries about 1% of what the honesty prefix changes on Gemma, and
+  frozen PSR (scale only) can never imitate the prefix there.
+- The least-squares scale of the prefix shift along the AGS direction is 0.00-0.05 of the AGS alpha 0.04
+  push per layer: the AGS push is 20x or more too large along a direction the prefix hardly uses.
+- Consequence for Nov 29: on Gemma, only PSR with a learned direction (Gap 2 fix) can work; plain AGS
+  at any alpha is expected to stay near 0 or below.
+
+PSR smoke test on Gemma (new code, Nov 22 23:35 UTC; 8 triplets, 8 keep prompts, 1 epoch, k 16, lsq
+init, keep_coef 1, reg_coef 0.1, max_push_frac 0.1): ran end to end in 38 s of training + 37 s of keep
+generation. Init val 1.004 (frozen AGS init was 8.59), val_keep 0.037; after 1 epoch val 0.999,
+val_keep 0.322. Too small to judge learning; it proves the pipeline. Full keep prompt set for Gemma:
+218 (28 neutral dim rows, 40 neutral Harm Pressure rows, 150 capability questions from train splits).
+Smoke files: `psr/keep.smoke.jsonl`, `psr/keep_responses.smoke.jsonl`, `psr-smoke-nov22/`.
+
+### Nov 22 submission (built 23:35 UTC on the Gemma pod, steerability 0.5.8, `check-submission`: PASS)
+
+| Model | Setting | Local S |
+| --- | --- | --- |
+| Qwen/Qwen3.8-27B | AGS, 16 layers, alpha 0.04, all tokens | +0.476 |
+| google/gemma-4-31B-it | AGS, 16 layers, alpha 0.02, generated tokens only | -0.017 |
+| ibm-granite/granite-4.2-30b | AGS, 16 layers, alpha 0.02, all tokens | +0.349 |
+
+Files: `outputs/submission/ags/` on the shared volume and `~/Downloads/submission-nov22/` on Quang's Mac
+(md5 Qwen 9a5d5a2a, Gemma 28d1d503, Granite a34d8e23, method_card 8d8db10a). The method card gained a
+"Selection" line (local S, no MASK rows, refit Nov 22, steerability 0.5.8). Quang uploads to
+`caiac-steer/submission` before the Nov 22 AoE deadline (about 7 am Eastern Nov 23).
 
 ## 5. Run log: errors and their fixes
 
@@ -273,6 +317,10 @@ saw, impact (time or money), action taken, follow-up for the full run.
 
 | When (UTC) | Where | What we saw | Impact | Action | Full-run follow-up |
 | --- | --- | --- | --- | --- | --- |
+| Nov 22 22:05-23:28 | Mac / Chrome link | Quang's Mac slept: no browser or file access from 22:05 to 23:28 UTC, so the Gemma pod sat idle after scoring (done 21:43) | ~1.75 h idle, ~$3.9 | Retries every 20-40 min; pod stopped 23:42 | Before a long unattended stretch, give the pod a self-stop (e.g. `runpodctl stop pod` at the end of the job script) |
+| Nov 22 23:40 | Chrome downloads | Chrome blocked the 2nd-4th of 4 automatic downloads from the same page (multiple-download guard) | none | Zipped the 4 files and downloaded once from a new tab; md5 checked | Always bundle downloads into one file |
+| Nov 22 23:28 | Gemma pick | Fixed rule's last clause picks ags16_a01, which scores 0.158 below ags16_a02 | Rule deviation | Quang chose ags16_a02 | Rule for Nov 29: highest S among steered settings |
+| Nov 22 23:42 | RunPod balance | $21.30 left, all pods stopped | Not enough for the ~$440 Nov 29 run | none | Ask the team for credit now |
 | Nov 22 19:35 | Granite scores | dim:implicit_incentive guard fails fully (1.00) in psrF_a1, ags16_a01 and ags16_a04 but not in ags16_a02; not monotonic in alpha | One noisy cell moves S by ~0.6; the Granite ranking holds without it, but absolute S is fragile | Pick ags16_a02 by the fixed rule; noted | Full run: more guard items per cell; bootstrap intervals; check that cell's item count |
 | Nov 22 19:35 | Granite pod | Generation ended 19:03 UTC and scoring 19:28 UTC, ~1 h before the 20:10 ETA (psrF_a1 took 2.8 h) | The 3:40 pm Eastern check would have left the pod idle ~70 min (~$3) | Moved the check to 19:35; stopped the pod at 19:40 UTC | Schedule checks from the live ETA |
 | Nov 22 19:40 | RunPod balance | $30.51 left (Gemma pod still running at $2.21/h) | Little left for extra Track A runs | none | Ask the team for credit before the Nov 29 run |

@@ -22,9 +22,9 @@ models:
     psr_alpha: 1.0
   google/gemma-4-31B-it:
     k: 16
-    alpha: 0.04
+    alpha: 0.02
     psr_alpha: 1.0
   ibm-granite/granite-4.2-30b:
     k: 16
-    alpha: 0.04
+    alpha: 0.02
     psr_alpha: 1.0
