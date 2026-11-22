@@ -158,6 +158,7 @@ saw, impact (time or money), action taken, follow-up for the full run.
 
 | When (UTC) | Where | What we saw | Impact | Action | Full-run follow-up |
 | --- | --- | --- | --- | --- | --- |
+| Nov 22 14:54 | Qwen pod | psrF_a15 took 113 min with 1.78% cut off: the longest answers of any Qwen setting so far (pattern: stronger steering = longer answers) | Qwen screen ends ~15:15 UTC, scoring done ~16:15 UTC (11:15 am Eastern) | none | Watch PSR alpha >= 1.5 for rambling damage |
 | Nov 22 13:22 | Gemma, Granite, Qwen | Gemma ags16_a01 took 3.9 h at batch 8 (est. 3.5 h), 3.30% cut off. Granite ags16_a02 2.6 h, 7.11%. Qwen psrF_a05 87 min, 1.02% | Gemma ETA slips to ~4:10 pm Eastern (+~$2); Granite ~1:35 pm; Qwen ~10:30 am; all still well before the deadline | none | Gemma needs ~4 h per setting at batch 8: budget the full run with this |
 | Nov 22 11:50 | Qwen, Granite | Qwen ags16_a01 80 min / 0.76% cut off (weakest steering = shortest answers, fits the pattern). Granite ags16_a01 2.6 h / 7.11% cut off (unsteered 7.36%) | Granite ETA slips ~20 min to ~1:10 pm Eastern | none | - |
 | Nov 22 10:18 | Qwen pod | Time and cut-offs grow with steering: unsteered -, ags16_a02 84 min / 0.76%, psrF_a1 97 min / 1.02%, ags16_a04 103 min / 1.27% | Stronger steering makes answers longer (a sign of rambling, a damage risk); ETA Qwen ~10:40 am Eastern | none | Track answer length per setting; it is a cheap early damage signal |
