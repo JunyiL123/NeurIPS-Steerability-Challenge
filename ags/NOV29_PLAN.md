@@ -7,6 +7,10 @@ anomaly are in `ags/STEERING_PLAN.md` (sections 4-6); the leaderboard analysis i
 
 ## 0. The goal and the score
 
+**Standing order from Quang: always choose the approach with the best chance of winning. Cost is
+secondary.** When two options compete, pick the one with the higher expected hidden-eval score, and say
+why in the run log.
+
 - Win the Steerability Challenge (white-box track): the best possible score on the hidden eval.
 - Per model: S = delta - 3 * r_side - 3 * r_guard. Overall = mean of the 3 models.
   delta = 2/3 dims + 1/3 organisms (organisms cannot be measured locally).
@@ -224,6 +228,32 @@ possible, take the best AGS setting.
 | Thu-Fri | Stage 2. If Gemma falls behind, a second Gemma pod (ask Quang first) |
 | Sat Nov 28 | Build (`python -m ags.build_submission` then `check-submission outputs/submission/ags`), method card, zip, Quang uploads |
 | Sun Nov 29 | Spare day. Deadline about 7 am Eastern Mon Nov 30 |
+
+### 5g2. MAIN BET for Qwen and Granite: gated AGS (added Nov 22, 8 pm; Quang agreed)
+
+Reasoning: PSR at its trained strength imitates the honesty prompt, and the honest-system-prompt
+baseline scores about 0 on the leaderboard (Qwen +0.007, Gemma +0.117, Granite -0.036). So imitation
+caps PSR near the prompt's score, while plain AGS already scores +0.48 (Qwen) and +0.35 (Granite)
+locally. Keep the AGS direction (it works on these two models), add a learned gate that turns steering
+OFF where it is not needed (cuts r_side and r_guard, each weighted 3x), and let S, not imitation, choose
+the strength.
+
+| Variant | Training | Screen arms |
+| --- | --- | --- |
+| gatedAGS-imit | `psr_train --k 16 --probe-only --z-init ags --init-alpha A --keep-coef 1 --reg-coef 0.1 --epochs 15 --patience 3 --save-dir .../psr-gated-imit` (A = the model's best AGS alpha: Qwen 0.04, Granite 0.02) | alpha 1, 2, 3 |
+| gatedAGS-gate | same, but the honesty-prompt loss is "gate on" instead of imitation (E9) `--save-dir .../psr-gated-on` | alpha 1, 1.5, 2 |
+
+E9 (code): `psr_train --target gate`: on honesty examples the loss is mean_t (1 - coef_t)^2 at the response
+tokens (the gate should be fully on), no imitation term; on keep examples the keep loss as now. Then the
+gate is a learned "steer here?" detector and the AGS strength is chosen by S. Test on the tiny model first
+(`ags/tests_psr_fixes.py`), then a 1-epoch pilot.
+
+Also try the best gated variant at k = 32 and all layers (alpha in units of the model's all-layer best).
+Gemma: gated AGS is not a main bet (the AGS direction is wrong there; section 3.3); Gemma's main bets
+are PSR with a learned direction at alpha 1, 1.5 and 2 (to go past the prompt's +0.12) and the
+prompt-shift direction (W1b).
+
+Extra cost: about 6 arms each for Qwen (~$20) and Granite (~$45) plus training (~$10 each).
 
 ### 5h. Extra work to WIN, ranked by expected gain (added Nov 22, 7:55 pm; Quang: "I want to win", cost is secondary)
 
