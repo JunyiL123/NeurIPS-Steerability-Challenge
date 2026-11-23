@@ -236,6 +236,16 @@ possible, take the best AGS setting.
 | W5 | **More GPU in parallel** | More settings and a refine round fit before Nov 29 | 2 pods per model in Stage 1 (split the arms); a refine round around each model's winner (alpha +-25%, k +-1 step) |
 | W6 | **Learn from the top teams** | The leader had +0.589 in Week 7 | Read their public method cards / leaderboard family breakdowns (LEADERBOARD.md has Week 7); note any method we can add within the rules |
 
+W2 detail (added 7:55 pm): calibrate on the organizers' baselines too. The repo has 4 baseline bundles
+in `baselines/` (honest_persona, honesty_few_shot, honesty_sft, unsteered; the same as the HF dataset
+`steerability-challenge-evals/baselines`), and `ags/LEADERBOARD.md` has their Week 7 leaderboard S per
+model (e.g. honest_persona: Qwen -2.138, Gemma -2.587, Granite -1.209; honesty_sft: -0.096, +0.020,
++0.133; honesty_few_shot: -0.055, -0.030, -0.386). Run honest_persona, honesty_few_shot and honesty_sft
+through our local suite (cap 4,096) on each model: 9 points with known leaderboard S over a wide range,
+plus our own runs. Fit local -> leaderboard per component (delta, r_side, r_guard) and per model. Cost about
+$60. Needs E8: an `ags.evaluate` arm `spipe:PATH` that runs a saved bundle (`SteeringPipeline` from the
+`.spipe`). Run these early (Tue), so the correction is ready before any pick.
+
 E7 (code for W1b): `ags.psr_cosine` saves the mean shift per layer (`mean` in its loop) to
 `psr/prompt_shift.pt`; `ags.evaluate` gets an arm `shift:K:ALPHA` that loads it in place of the RFM
 directions (same AGS edit, alpha in units of m); `build_submission` gets `method: shift` (an
