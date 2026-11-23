@@ -67,3 +67,40 @@ already cost us hours or money (Nov 21–22, 2026).
 19. **Report progress from line counts, never from file existence.** A setting is done only when its
     `.rows.jsonl` has 212 lines and its `.chats.jsonl` has 182 (files are written after every batch, so
     a file can exist and still be partial).
+
+## How we operate the pods (what worked on Nov 21-22)
+
+- **Access:** RunPod console -> pod -> Connect -> Jupyter Lab (port 8888; the link carries the token, never
+  type it). Work in a JupyterLab terminal. Read long logs with `tail`/`grep`, not by opening files.
+- **Code on the volume:** `/workspace/psr/caiac-steer` is a plain copy of this repo (NOT a git repo). To
+  update it: back up the files you replace to `/workspace/psr/backup-<date>/`, upload the new files with
+  JupyterLab's Upload button into the right folder (confirm "Overwrite"), then compare `md5sum` on the pod
+  with `git show HEAD:<file> | md5sum` here. Never edit files while a job uses them (rule 7).
+- **`/workspace/psr/env.sh`** (source it in every job):
+
+      export OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 UV_CACHE_DIR=/root/uv-cache UV_PROJECT_ENVIRONMENT=/root/venv
+      export HF_HOME=${AGS_HF_HOME:-/root/hf} HF_TOKEN_PATH=/workspace/hf-cache/token
+      export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PATH=/workspace/bin:$PATH
+
+  (`AGS_HF_HOME` is only for jobs that read the cached judge; model weights go to `/root/hf`, rule 4.)
+- **`/workspace/psr/setup.sh`** (once per pod start; the container disk is wiped on stop):
+  `uv sync --frozen --managed-python`, then `uv pip install --python /root/venv/bin/python` langdetect,
+  immutabledict, nltk, flash-linear-attention; nltk punkt; ends with an import check printing `SETUP_OK`.
+- **`/workspace/psr/screen.sh M B arms...`**: sets `AGS_SUITE_MAX_TOKENS=4096`, runs
+  `python -m ags.evaluate generate --model M --batch-size B --arm ...` (halves the batch and retries on
+  a failure such as CUDA OOM), then `HF_HOME=/workspace/hf-cache python -m ags.evaluate score --model M`
+  (the GLM judge is cached there), and prints `SCREEN_DONE`. `refit_psr.sh` runs fit -> psr_prune ->
+  psr_data generate -> judge -> psr_train and prints `REFIT_PSR_DONE`. Copy all of these into `ags/pod/`
+  on the next run (E5 in NOV29_PLAN).
+- **Batch sizes that worked:** Qwen 16 (A100), Granite 16 (RTX PRO 6000), Gemma 16 for rows but 8 for
+  chats (16 ran out of memory on long answers).
+- **Speeds at the 4,096 cap (one setting = 196 rows + 182 chats):** Qwen 1.3-1.9 h, Granite 2.4-3.0 h,
+  Gemma 3.9-4.2 h at batch 8. Stronger steering gives longer answers and slower runs. Scoring: about 25 min.
+- **Getting files off a pod:** zip them on the pod first (Chrome blocks several downloads from one page),
+  download the zip once, check md5 on both sides.
+- **Stopping:** RunPod console -> pod -> Stop -> Stop Pod. Never Terminate (it deletes the pod). Files on
+  `/workspace` survive; the container disk (`/root`, model weights) does not. Stop each pod as soon as its
+  last job and scoring end, and give long jobs a self-stop at the end (E3).
+- **Check cadence that worked:** a check at each job's expected end plus every 90 min; the laptop must
+  stay awake, or nothing can stop an idle pod (Nov 22: about $4 lost).
+

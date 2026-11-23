@@ -315,6 +315,32 @@ directions (same AGS edit, alpha in units of m); `build_submission` gets `method
 Budget with W1-W5: about $650-750 (Stage 1 grows by about 4 shift arms per model and a refine round;
 Stage 2 doubles with 2 seeds and 60 items). Ask Quang for credit with this number.
 
+## 5i. Repo and accounts
+
+- Repo: private GitHub `Quang-N-Nguyen/caiac-steer`, branch `final` (remote `starter` is the organizers'
+  starter kit). Quang pushes; agents commit only (as penguinness, see 6). The Nov 22 bundles are also in
+  the repo at `submission-nov22/`.
+- HF token: Quang puts it on the pod (`/workspace/hf-cache/token` is the path `HF_TOKEN_PATH` points to).
+- Organisms API (lying-gemma / lying-granite / lying-qwen, 10k tokens per day): unused so far; ask Quang
+  for the key location and docs; never open or print the key.
+- Claude Docs team doc "Qwen steering plan: Nov 22 and Nov 29" mirrors this plan, but no one reads it:
+  this repo is the source of truth.
+
+## 5j. References (methods behind the plan)
+
+| Method | Paper | Code |
+| --- | --- | --- |
+| PSR / A-PSR (learned gate + direction, imitates a prompt) | Heyman & Vandeputte, "Steer Like the LLM", ICML 2026, arXiv:2605.03907 | github.com/Nokia-Bell-Labs/steer-like-the-llm |
+| Keep loss (gate off on good inputs) | MAT-Steer, Nguyen et al., ACL 2025; circuit breakers retain loss, Zou et al. 2024 | github.com/duykhuongnguyen/MAT-Steer |
+| Null-space gate (option if guard damage stays) | AlphaSteer, Sheng et al., ICLR 2026, arXiv:2506.07022 | github.com/AlphaLab-USTC/AlphaSteer |
+| Projection-gated honesty steering (training-free AGS gate) | StTP/StMP, Herbster et al. 2026, arXiv:2604.08169 | github.com/Tara-Research/activation-steering-4-honesty |
+| Learned gate on fixed RFM directions | CLAS, Hsu et al. 2026, arXiv:2604.24693 | github.com/bhdsc/CLAS |
+| Depth-wise honesty steering (many layers help on MASK-like tasks) | arXiv:2512.07667 | - |
+| Gemma norm problems | angle-norm decomposition, arXiv:2606.06735 | - |
+
+Side-effect warning from an independent benchmark (SteerScope 2026): A-PSR raises concept scores but
+also side effects; our 3x penalties make damage the binding constraint, hence the keep loss and gate.
+
 ## 6. Rules and lessons that are easy to miss
 
 - Decision-rule tie margin: 0.1 (the noise level). An older line in STEERING_PLAN section 2 says 0.02;
