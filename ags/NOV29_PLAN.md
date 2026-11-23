@@ -26,7 +26,7 @@ why in the run log.
 - Nov 22 intake submitted (AGS, 16 layers per model; table in section 2c). Its leaderboard result
   should appear during the week: record it and compare with local S (calibration, section 6).
 - All 3 pods are STOPPED. RunPod balance: $21.30 (shared with teammates). The full run needs about
-  $440: credit must come first (ask Quang).
+  $5,000-7,000 under the no-cost-limit plan (5.0): credit and pod quota must come first (ask Quang).
 - New PSR code (fixes for the two PSR gaps) is in the repo and smoke-tested once on real Gemma.
 - Shared RunPod volume `gemma-ags-workspace` (EUR-IS-1) holds everything at `/workspace/psr/`:
   the repo copy `caiac-steer/` with all `outputs/`, the pod scripts (`env.sh`, `setup.sh`, `screen.sh`,
@@ -400,7 +400,7 @@ E7 (code for W1b): `ags.psr_cosine` saves the mean shift per layer (`mean` in it
 directions (same AGS edit, alpha in units of m); `build_submission` gets `method: shift` (an
 `activation_adapter` like AGS).
 
-Budget with W1-W5: about $650-750 (Stage 1 grows by about 4 shift arms per model and a refine round;
+(Old estimate, superseded by 5.0.) Budget with W1-W5: about $650-750 (Stage 1 grows by about 4 shift arms per model and a refine round;
 Stage 2 doubles with 2 seeds and 60 items). Ask Quang for credit with this number.
 
 ## 5i. Repo and accounts
