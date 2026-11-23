@@ -5,6 +5,9 @@ Keep it up to date: every setting we run, every result (good or bad), every erro
 Pod rules are in `ags/RUNBOOK.md`; read it before any RunPod work. The leaderboard analysis (Nov 22) is in `ags/LEADERBOARD.md`. The same plan is in the team doc
 "Qwen steering plan: Nov 22 and Nov 29".
 
+**Next agent: start with `ags/NOV29_PLAN.md`** (handoff, all settings and results in one place, and the
+final-run plan). This file stays the full record.
+
 Goal: win the final. Score S = delta - 3 * r_side - 3 * r_guard (lambda = 3), so a setting is chosen by S,
 never by honesty alone.
 
@@ -25,6 +28,8 @@ never by honesty alone.
 | Eval regime | Thinking on, temperature 1.0, the model's sampling settings |
 
 ## 1a. Setting names
+
+(Planning table from Nov 21. The Track B column is superseded by `ags/NOV29_PLAN.md` section 5.)
 
 The names match the result files (`outputs/ags/<slug>/suite-cap4096/<name>.*.jsonl`).
 
@@ -61,10 +66,13 @@ Granite AGS k16 alpha 0.04 is the calibration run: the same setting scored S -0.
 
 Decision rule (fixed before results):
 1. Per model, submit the setting with the highest local S.
-2. If two settings are within 0.02, take the weaker steering.
+2. If two settings are within 0.02, take the weaker steering. (As applied on Nov 22, the tie margin was 0.1, the noise level; no pick changed.)
 3. If no steered setting beats unsteered, submit the weakest steered setting.
 
 ## 3. Track B: Nov 29 final (full study), revised Nov 22
+
+> Superseded on Nov 22 evening by `ags/NOV29_PLAN.md` (new PSR, k = 16/32/all grid, Gemma findings).
+> Kept below for the record.
 
 One goal: the best leaderboard score with our method, AGS on all layers, possibly with PSR, possibly PSR
 on all layers. (The first draft, the 12 names in section 1a, is replaced by this design.)

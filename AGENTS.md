@@ -1,5 +1,7 @@
 # AGENTS.md
 
+> **Steering work (Nov 29 final): start with `ags/NOV29_PLAN.md`.**
+>
 > **Before any RunPod work, read `ags/RUNBOOK.md`.** It lists rules from mistakes that already cost us hours (model downloads filling the shared volume, editing running scripts, unmeasured time estimates).
 
 
