@@ -156,16 +156,15 @@ This list overrides the grids in 5b-5h. Only these runs happen. Everything else 
 
 Pick (fixed now): per model, the steered setting with the highest calibrated S at Stage 2, with
 delta = 2/3 dims + 1/3 organisms. If two are within their bootstrap interval, the one with the lower
-r_side + r_guard. If a PSR-type control wins but the organizers cannot review `controls/` in time (E6),
-the best AGS-type setting (plain or prompt-shift; both are toolkit `activation_adapter`s) instead.
-Note: gated AGS is a PSR-type control (custom `controls/`), so it also needs E6.
+r_side + r_guard. Custom `controls/` (PSR, gated AGS) will be scored (organizer confirmation to Quang, Nov 22), so the
+winner is used whatever its type; still submit early because the eval queue is backlogged.
 
 Dropped (low chance of winning): the k = 32 grid; plain AGS on Gemma; PSR-imitation on Qwen and Granite
 (capped near the prompt's leaderboard score, about 0); the no-keep ablation; frozen PSR; the
 honesty-prompt reference arm; gated AGS on Gemma (wrong direction there).
 
 Engineering needed first: E1 (per-model method), E2 (method card), E3 (self-stop), E4 (seed folder),
-E6 (organizer review, ask now), E7 (prompt-shift direction arm), E8 (bundle arm for baselines),
+E6 (done: custom controls are scored), E7 (prompt-shift direction arm), E8 (bundle arm for baselines),
 E9 (gate-on target). E5 (pod scripts into the repo) when the first pod runs.
 
 Budget: Stage 0 about $47, calibration about $60, Stage 1 about $157, Stage 2 about $275 (per model 8 full-length
@@ -181,7 +180,7 @@ runs: top 3 + unsteered at 2 seeds): **about $540; ask for $650 with margin.**
 | E3 | Job scripts stop their own pod at the end (`runpodctl stop pod $RUNPOD_POD_ID`), after the last log line | On Nov 22 an idle pod cost ~$4 while the Mac slept |
 | E4 | `ags/evaluate.py` `suite_dir`: add an optional tag (e.g. env `AGS_SUITE_TAG`) so a run with another `--seed` writes to its own folder | Records are skipped by item id, so a new seed in the same folder would mix with old records |
 | E5 | Copy the pod scripts from `/workspace/psr/*.sh` into `ags/pod/` (read them on the first pod) | So they are versioned |
-| E6 | Ask the organizers now whether a custom `controls/` package (PSR) can still be reviewed for Nov 29 | PSR needs their review; if not, the final must be AGS only |
+| E6 | DONE (Nov 22): an organizer told Quang that every submission is scored, custom `controls/` included | No blocker; PSR-type controls (PSR, gated AGS) are fine for the final |
 
 Smoke-test every step on 2 items before each real run (RUNBOOK rule 1).
 

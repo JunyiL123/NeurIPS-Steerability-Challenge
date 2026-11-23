@@ -115,5 +115,5 @@ damage; the strength is chosen by S.
 
 Building: `ags/submission.yaml` has one global `method` (`ags` or `psr`) and reads PSR from `psr/psr.pt`;
 per-model methods and PSR paths are task E1 in `ags/NOV29_PLAN.md`. A PSR-type bundle ships the custom
-`controls/` package and needs organizer review (E6).
+`controls/` package; the organizers confirmed (Nov 22) that such submissions are scored.
 
