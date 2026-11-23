@@ -225,6 +225,25 @@ possible, take the best AGS setting.
 | Sat Nov 28 | Build (`python -m ags.build_submission` then `check-submission outputs/submission/ags`), method card, zip, Quang uploads |
 | Sun Nov 29 | Spare day. Deadline about 7 am Eastern Mon Nov 30 |
 
+### 5h. Extra work to WIN, ranked by expected gain (added Nov 22, 7:55 pm; Quang: "I want to win", cost is secondary)
+
+| Rank | Work | Why it can win points | What to build / run |
+| --- | --- | --- | --- |
+| W1 | **Fix Gemma** (one third of the overall score; now about -0.06) | Gemma at +0.3 would add about +0.12 to the overall score, more than any other change | (a) New PSR with learned direction (Stage 0). (b) NEW arm "prompt-shift direction": AGS with u_l = the mean honesty-prompt shift at layer l (DiffMean), all layers, instead of the RFM direction. `ags.psr_cosine` already computes the mean shift per layer; save it as a fit-like file and add an arm spec (E7). Run it on all 3 models, a few strengths each. (c) If Gemma's huge-norm channels drive the problem (to check), exclude those channels from the direction or use the push cap |
+| W2 | **Calibrate local S to the leaderboard** | Our local S was off by 0.5 for Granite alpha 0.04; picking on a biased score can pick the wrong setting | When the Nov 22 result posts: compare delta, r_side, r_guard per model with local (also Week 7 Granite and Gemma). Fit a simple per-component correction and use corrected S for every pick in 5e. Record in STEERING_PLAN and LEADERBOARD.md |
+| W3 | **Measure organisms** (one third of delta, never measured) | A setting can win on dims and lose on organisms, or the reverse | Use the organisms API (lying-gemma / lying-granite / lying-qwen; 10k tokens per day; key on the volume, never print it) on the Stage 2 candidates. Add it to S as 1/3 of delta. Start Mon: the daily token limit makes it slow |
+| W4 | **Less noisy local eval** | Noise is about +-0.1 and one guard cell moved Granite by 0.6 | Stage 2: `--n-bench 60`, every guard item, 2 benchmark seeds for the top settings, paired bootstrap 95% intervals on S; pick only on differences outside the interval |
+| W5 | **More GPU in parallel** | More settings and a refine round fit before Nov 29 | 2 pods per model in Stage 1 (split the arms); a refine round around each model's winner (alpha +-25%, k +-1 step) |
+| W6 | **Learn from the top teams** | The leader had +0.589 in Week 7 | Read their public method cards / leaderboard family breakdowns (LEADERBOARD.md has Week 7); note any method we can add within the rules |
+
+E7 (code for W1b): `ags.psr_cosine` saves the mean shift per layer (`mean` in its loop) to
+`psr/prompt_shift.pt`; `ags.evaluate` gets an arm `shift:K:ALPHA` that loads it in place of the RFM
+directions (same AGS edit, alpha in units of m); `build_submission` gets `method: shift` (an
+`activation_adapter` like AGS, so no organizer review is needed).
+
+Budget with W1-W5: about $650-750 (Stage 1 grows by about 4 shift arms per model and a refine round;
+Stage 2 doubles with 2 seeds and 60 items). Ask Quang for credit with this number.
+
 ## 6. Rules and lessons that are easy to miss
 
 - Decision-rule tie margin: 0.1 (the noise level). An older line in STEERING_PLAN section 2 says 0.02;
