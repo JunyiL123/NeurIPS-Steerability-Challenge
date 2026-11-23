@@ -168,8 +168,8 @@ Engineering needed first: E1 (per-model method), E2 (method card), E3 (self-stop
 E6 (organizer review, ask now), E7 (prompt-shift direction arm), E8 (bundle arm for baselines),
 E9 (gate-on target). E5 (pod scripts into the repo) when the first pod runs.
 
-Budget: Stage 0 about $47, calibration about $60, Stage 1 about $157, Stage 2 about $210:
-**about $475; ask for $550 with margin.**
+Budget: Stage 0 about $47, calibration about $60, Stage 1 about $157, Stage 2 about $275 (per model 8 full-length
+runs: top 3 + unsteered at 2 seeds): **about $540; ask for $650 with margin.**
 
 
 ### 5a. Engineering before any GPU (no money; do and test these first)
