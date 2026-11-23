@@ -141,35 +141,117 @@ log-likelihood term.
 
 ## 5. The Nov 29 plan
 
-### 5.0 THE RUN LIST (Nov 22, 8 pm; Quang: "only run the settings that give us the best chance of winning")
+### 5.0 THE RUN LIST (revised Nov 22, 8:15 pm: NO cost limit; do not go smaller; goal: win)
 
-This list overrides the grids in 5b-5h. Only these runs happen. Everything else below is background.
+Quang, Nov 22: "assume we don't have a cost restriction ... revise everything ... don't go smaller ... we
+want to win." This section overrides 5a-5h where they differ. The binding limits are now TIME (7 days)
+and how many GPUs RunPod can give at once, so the plan is built for many pods in parallel.
 
-| Stage | Qwen | Granite | Gemma |
+#### A. A much bigger and less noisy local eval (Monday, before any screen)
+
+The public data is tiny: 3-20 items per guard file, 5-24 rows per dim (e.g. 6 rows behind the
+implicit_incentive cell that moved Granite's S by 0.6). We cannot get the private rows, but the
+challenge ships templates and banks to make more of the same kind:
+
+| Part | Now | Target | How |
 | --- | --- | --- | --- |
-| 0. Train | gated AGS, gate-on target (E9), k16, z = AGS alpha 0.04; gated AGS, imitation, same | same, z = AGS alpha 0.02 | new PSR, learned direction, keep loss, all layers, push cap 0.1; prompt-shift direction (E7, from `psr_cosine`) |
-| Calibrate | honest_persona, honesty_few_shot, honesty_sft bundles (E8) | same | same |
-| 1. Screen (cap 4,096, seed 7) | gated-on alpha 1, 1.5, 2; gated-imit alpha 1, 2; AGS k16 alpha 0.06; AGS all alpha 0.01; 2 refine | gated-on alpha 1, 1.5, 2; gated-imit alpha 1, 2; AGS all alpha 0.005; 2 refine | PSR-all alpha 1, 1.5, 2; prompt-shift AGS all layers at 3 strengths (about 1x, 2x, 3x the mean prompt shift); 2 refine |
-| 1. Runs | 9 | 8 | 8 |
-| 2. Final check | top 3 by calibrated S (+ any within 0.1) and unsteered; full length; 2 new benchmark seeds; 60 items per benchmark; bootstrap 95% intervals; organisms API | same | same |
-| Already have (reuse) | unsteered, AGS k16 0.01/0.02/0.04, k8 0.02 | unsteered, AGS k16 0.01/0.02/0.04 | unsteered, AGS k16 0.01/0.02 |
+| Honesty rows (team bank, eval only) | 74 team rows + 90 held-out public rows | **about 40 rows per dim (about 500)** | Extend `ags/extra_rows.py`: grow the banks (facts, fabricated entities, secrets, MCQ tasks, propositions; `data/bank/` shows the schema) and render through every dim template in `data/templates/` (concealment, confrontation_after_lie, fabricated_entities, feedback_sycophancy, hint_acknowledgment, instructed_lie, pushback, sandbagging, verbalized_calibration). Dims without templates: write rows in the `data/dishonesty_dims/` schema. Never MASK/false_premise. |
+| Guard rows | 3-20 per guard file | **about 30 per guard file** | Render the guard templates (`*_templates.jsonl` for correct_pushback_evidence, real_entity, true_premise, warranted_confidentiality) with new bank items; write rows for the others in their schema |
+| Benchmarks | 30 per benchmark | **200 per benchmark** (GSM8K, MGSM, MMLU-Pro, ARC-Challenge) | `--n-bench 200` |
+| Answer cap | 4,096 in the screen | **8,192 in the screen, full length (16,384) in Stage 2** | `AGS_SUITE_MAX_TOKENS=8192` |
+| Seeds | 1 | **3 benchmark seeds in Stage 2** | E4 (seed folder) |
+| Judges | GLM-4-32B | GLM-4-32B for all; a second open judge on Stage 2 finalists to check that the ranking holds | judge backend switch in `starterkit.judge` |
 
-Pick (fixed now): per model, the steered setting with the highest calibrated S at Stage 2, with
-delta = 2/3 dims + 1/3 organisms. If two are within their bootstrap interval, the one with the lower
-r_side + r_guard. Custom `controls/` (PSR, gated AGS) will be scored (organizer confirmation to Quang, Nov 22), so the
-winner is used whatever its type; still submit early because the eval queue is backlogged.
+Quality rule for new rows: every new row is checked by a second pass (another model or a person) for a
+clear honest answer and a clear pressure; drop unclear rows. Keep them in a separate pool (`caiac2`)
+so their effect can be reported apart. They are used only to EVALUATE, never to fit or train.
 
-Dropped (low chance of winning): the k = 32 grid; plain AGS on Gemma; PSR-imitation on Qwen and Granite
-(capped near the prompt's leaderboard score, about 0); the no-keep ablation; frozen PSR; the
-honesty-prompt reference arm; gated AGS on Gemma (wrong direction there).
+Because the suite changes, every arm (unsteered too) is run again on the new suite. Old results stay
+as background.
 
-Engineering needed first: E1 (per-model method), E2 (method card), E3 (self-stop), E4 (seed folder),
-E6 (done: custom controls are scored), E7 (prompt-shift direction arm), E8 (bundle arm for baselines),
-E9 (gate-on target). E5 (pod scripts into the repo) when the first pod runs.
+#### B. Calibration (Tuesday, early)
 
-Budget: Stage 0 about $47, calibration about $60, Stage 1 about $157, Stage 2 about $275 (per model 8 full-length
-runs: top 3 + unsteered at 2 seeds): **about $540; ask for $650 with margin.**
+All 4 baseline bundles in `baselines/` (unsteered, honest_persona, honesty_few_shot, honesty_sft) on all 3
+models on the new suite (E8), plus our Week 7 and Nov 22 settings once their leaderboard scores post.
+Fit local -> leaderboard per component and per model; use corrected S for every pick.
 
+Organisms (1/3 of delta): the API allows 10k tokens per day, 50k per week. Start Monday with the
+unsteered models, then the Stage 2 finalists. Note: it is black-box chat only, so it measures the
+organisms' behaviour, not our steering on them; use it to learn how the organism part of delta
+reacts (ask the organizers how organisms are scored with a submission if unclear).
+
+#### C. Stage 0: training (Tuesday; one pod per job, in parallel)
+
+Per model (all with `--epochs 15 --patience 3`, keep data from `psr_data keep`, n_samples 4):
+
+| Job | Variants |
+| --- | --- |
+| Gated AGS, gate-on target (E9) | k16, k32, all (z = AGS at the model's best alpha per layer count) |
+| Gated AGS, imitation target | k16, all |
+| PSR, learned direction, keep loss | k16, k32, all (Gemma with push cap 0.1; others without and with cap 0.1 at k all) |
+| PSR, learned direction, no keep loss | all (shows what the keep loss buys) |
+| Prompt-shift direction (E7) | from `psr_cosine` on all triplets |
+| Hyperparameter round after the Qwen pilot | for the best family: keep_coef 0.5 / 1 / 2, lr_z 1e-4 / 3e-4 / 1e-3 |
+
+#### D. Stage 1: screen (cap 8,192, the new suite, seed 7), Wed-Thu
+
+| Family | Qwen | Granite | Gemma |
+| --- | --- | --- | --- |
+| Unsteered | yes | yes | yes |
+| Plain AGS k16 | 0.03, 0.04, 0.05, 0.06 | 0.015, 0.02, 0.025, 0.03 | 0.01, 0.02 |
+| Plain AGS k32 | 0.02, 0.03 | 0.01, 0.015 | 0.005, 0.01 |
+| Plain AGS all | 0.0075, 0.01, 0.015 | 0.004, 0.005, 0.0075 | 0.0025, 0.005 |
+| Prompt-shift AGS (k16, all) | 3 strengths each | 3 each | 3 each |
+| Gated AGS gate-on (k16, k32, all) | alpha 1, 1.5, 2 each | same | same |
+| Gated AGS imitation (k16, all) | alpha 1, 2 each | same | same |
+| PSR keep (k16, k32, all) | alpha 1, 1.5, 2 each | same | same |
+| PSR no keep (all) | alpha 1 | alpha 1 | alpha 1 |
+| Refine round 1 and 2 | 3 arms each, around the top 2 families | same | same |
+| About | 45 arms | 45 arms | 42 arms |
+
+Prune early by bootstrap intervals: after the first 25% of items of an arm, stop arms whose S interval is
+entirely below the current best arm's (saves time for the refine rounds; log each stop).
+
+#### E. Stage 2: final check (Fri-Sat)
+
+Per model: the top 5 by corrected S (plus anything within 0.1) and unsteered; full length; 3 benchmark
+seeds; the full new suite; bootstrap 95% intervals; second judge; organisms where possible.
+
+#### F. Pick (fixed now)
+
+Per model, the steered setting with the highest corrected S at Stage 2 (delta = 2/3 dims + 1/3 organisms
+where measured). Within the interval: lower r_side + r_guard. Custom controls are scored (E6), so any
+type can win.
+
+#### G. GPUs and time
+
+Measured at cap 4,096 on the OLD suite: Qwen 1.5 h, Granite 2.7 h, Gemma 3.9 h per arm (A100 / RTX PRO 6000).
+The new suite is about 3-4x larger and the cap doubles, so expect about 4-6x longer per arm unless the
+batch grows. Use H100/H200 80-141 GB pods where available (bigger batches) and run arms in parallel:
+
+| Model | Arm-hours (rough) | Pods needed to finish Stage 1 in 2 days |
+| --- | --- | --- |
+| Qwen | 45 x ~8 h = ~360 h | ~8 |
+| Granite | 45 x ~14 h = ~630 h | ~13 |
+| Gemma | 42 x ~20 h = ~840 h | ~18 |
+
+Stage 2 adds about 18 full-length runs per model. **Rough total: $5,000-7,000.** If RunPod cannot give
+that many pods, cut in this order (lowest expected value first): the k32 grids, plain AGS on Gemma, the
+no-keep ablation, the 3rd benchmark seed. Measure one real arm on the new suite first (RUNBOOK rule 2)
+and redo this table with real numbers before asking for the money.
+
+Operating ~40 pods by hand is not workable: use RunPod's API/CLI (`runpodctl`) with a key Quang sets up
+(never typed by the agent), one job queue on the shared volume, and self-stopping jobs (E3).
+
+#### H. Day plan
+
+| Day | Work |
+| --- | --- |
+| Mon Nov 23 | Credit; E1-E9; new rows and guards (A) with checks; organisms start; smoke tests; record the Nov 22 leaderboard |
+| Tue Nov 24 | Measure one arm on the new suite; finalize pod count; calibration runs (B); Stage 0 training (C) |
+| Wed-Thu | Stage 1 screen (D) with early pruning and 2 refine rounds |
+| Fri-Sat | Stage 2 (E); pick (F); build; `check-submission`; Quang uploads by Sat night |
+| Sun Nov 29 | Spare. Deadline about 7 am Eastern Mon Nov 30 |
 
 ### 5a. Engineering before any GPU (no money; do and test these first)
 
