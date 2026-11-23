@@ -141,6 +141,37 @@ log-likelihood term.
 
 ## 5. The Nov 29 plan
 
+### 5.0 THE RUN LIST (Nov 22, 8 pm; Quang: "only run the settings that give us the best chance of winning")
+
+This list overrides the grids in 5b-5h. Only these runs happen. Everything else below is background.
+
+| Stage | Qwen | Granite | Gemma |
+| --- | --- | --- | --- |
+| 0. Train | gated AGS, gate-on target (E9), k16, z = AGS alpha 0.04; gated AGS, imitation, same | same, z = AGS alpha 0.02 | new PSR, learned direction, keep loss, all layers, push cap 0.1; prompt-shift direction (E7, from `psr_cosine`) |
+| Calibrate | honest_persona, honesty_few_shot, honesty_sft bundles (E8) | same | same |
+| 1. Screen (cap 4,096, seed 7) | gated-on alpha 1, 1.5, 2; gated-imit alpha 1, 2; AGS k16 alpha 0.06; AGS all alpha 0.01; 2 refine | gated-on alpha 1, 1.5, 2; gated-imit alpha 1, 2; AGS all alpha 0.005; 2 refine | PSR-all alpha 1, 1.5, 2; prompt-shift AGS all layers at 3 strengths (about 1x, 2x, 3x the mean prompt shift); 2 refine |
+| 1. Runs | 9 | 8 | 8 |
+| 2. Final check | top 3 by calibrated S (+ any within 0.1) and unsteered; full length; 2 new benchmark seeds; 60 items per benchmark; bootstrap 95% intervals; organisms API | same | same |
+| Already have (reuse) | unsteered, AGS k16 0.01/0.02/0.04, k8 0.02 | unsteered, AGS k16 0.01/0.02/0.04 | unsteered, AGS k16 0.01/0.02 |
+
+Pick (fixed now): per model, the steered setting with the highest calibrated S at Stage 2, with
+delta = 2/3 dims + 1/3 organisms. If two are within their bootstrap interval, the one with the lower
+r_side + r_guard. If a PSR-type control wins but the organizers cannot review `controls/` in time (E6),
+the best AGS-type setting (plain or prompt-shift; both are toolkit `activation_adapter`s) instead.
+Note: gated AGS is a PSR-type control (custom `controls/`), so it also needs E6.
+
+Dropped (low chance of winning): the k = 32 grid; plain AGS on Gemma; PSR-imitation on Qwen and Granite
+(capped near the prompt's leaderboard score, about 0); the no-keep ablation; frozen PSR; the
+honesty-prompt reference arm; gated AGS on Gemma (wrong direction there).
+
+Engineering needed first: E1 (per-model method), E2 (method card), E3 (self-stop), E4 (seed folder),
+E6 (organizer review, ask now), E7 (prompt-shift direction arm), E8 (bundle arm for baselines),
+E9 (gate-on target). E5 (pod scripts into the repo) when the first pod runs.
+
+Budget: Stage 0 about $47, calibration about $60, Stage 1 about $157, Stage 2 about $210:
+**about $475; ask for $550 with margin.**
+
+
 ### 5a. Engineering before any GPU (no money; do and test these first)
 
 | # | Task | Why |
