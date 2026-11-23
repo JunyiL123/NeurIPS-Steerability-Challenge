@@ -242,8 +242,7 @@ honesty rows are the same 90 dev rows at any seed; only the benchmark items chan
 
 Per model, submit the steered setting with the highest Stage 2 S. If two are within 0.1, take the one
 with the lower r_side + r_guard. (The Track A clause "nothing beats unsteered -> weakest steered" is
-dropped: on Gemma it would have picked a setting 0.16 worse.) If PSR wins but E6 says no review is
-possible, take the best AGS setting.
+dropped: on Gemma it would have picked a setting 0.16 worse.) (E6: custom controls are scored, so a PSR-type winner is used.)
 
 ### 5f. Budget (measured speeds at cap 4,096; full length is about 1.4-2x slower)
 
@@ -317,7 +316,7 @@ $60. Needs E8: an `ags.evaluate` arm `spipe:PATH` that runs a saved bundle (`Ste
 E7 (code for W1b): `ags.psr_cosine` saves the mean shift per layer (`mean` in its loop) to
 `psr/prompt_shift.pt`; `ags.evaluate` gets an arm `shift:K:ALPHA` that loads it in place of the RFM
 directions (same AGS edit, alpha in units of m); `build_submission` gets `method: shift` (an
-`activation_adapter` like AGS, so no organizer review is needed).
+`activation_adapter` like AGS).
 
 Budget with W1-W5: about $650-750 (Stage 1 grows by about 4 shift arms per model and a refine round;
 Stage 2 doubles with 2 seeds and 60 items). Ask Quang for credit with this number.
