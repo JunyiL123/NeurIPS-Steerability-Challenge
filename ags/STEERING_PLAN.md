@@ -317,6 +317,7 @@ saw, impact (time or money), action taken, follow-up for the full run.
 
 | When (UTC) | Where | What we saw | Impact | Action | Full-run follow-up |
 | --- | --- | --- | --- | --- | --- |
+| Nov 22 23:57-Nov 23 00:00 | HF submission repo | Quang uploaded the 4 files by hand (sizes match the build), then deleted `.gitattributes` in the UI (commit 829e1af); without it a `git clone` intake would get LFS pointer files instead of the bundles | Risk only | Restored `.gitattributes` with `*.spipe filter=lfs diff=lfs merge=lfs -text` (commit 497a8a7) | Never delete `.gitattributes` in the submission repo; check the file list after every upload |
 | Nov 22 22:05-23:28 | Mac / Chrome link | Quang's Mac slept: no browser or file access from 22:05 to 23:28 UTC, so the Gemma pod sat idle after scoring (done 21:43) | ~1.75 h idle, ~$3.9 | Retries every 20-40 min; pod stopped 23:42 | Before a long unattended stretch, give the pod a self-stop (e.g. `runpodctl stop pod` at the end of the job script) |
 | Nov 22 23:40 | Chrome downloads | Chrome blocked the 2nd-4th of 4 automatic downloads from the same page (multiple-download guard) | none | Zipped the 4 files and downloaded once from a new tab; md5 checked | Always bundle downloads into one file |
 | Nov 22 23:28 | Gemma pick | Fixed rule's last clause picks ags16_a01, which scores 0.158 below ags16_a02 | Rule deviation | Quang chose ags16_a02 | Rule for Nov 29: highest S among steered settings |
