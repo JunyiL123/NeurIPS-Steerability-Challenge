@@ -207,6 +207,8 @@ examples) is about 20 min; keep-data generation for 218 prompts about 1 h at bat
 
 ### 5c. Stage 1: screen (cap 4,096, suite seed 7; reuse every Track A run, same fit)
 
+> Superseded by 5.0 (the run list, pick rule and budget there win). Kept for background.
+
 Strength rule of thumb: the total push grows with the number of layers, so alpha at k layers is about
 alpha16 * 16 / k (k = 32 -> half; all layers (60-64) -> about a quarter).
 
@@ -228,6 +230,8 @@ arm is dropped (not built; not needed to choose).
 
 ### 5d. Stage 2: final check (full length, new benchmark seed)
 
+> Superseded by 5.0 (the run list, pick rule and budget there win). Kept for background.
+
 Top 5 per model by screen S (steered settings only; within 0.1 of each other counts as a tie, keep all
 ties) at full length with a new suite seed (needs E4): `python -m ags.evaluate generate --seed 11 ...`
 with `AGS_SUITE_TAG=seed11`, no `AGS_SUITE_MAX_TOKENS`. Include unsteered at the same seed. Note: the
@@ -235,12 +239,16 @@ honesty rows are the same 90 dev rows at any seed; only the benchmark items chan
 
 ### 5e. Decision rule (fixed now, before results)
 
+> Superseded by 5.0 (the run list, pick rule and budget there win). Kept for background.
+
 Per model, submit the steered setting with the highest Stage 2 S. If two are within 0.1, take the one
 with the lower r_side + r_guard. (The Track A clause "nothing beats unsteered -> weakest steered" is
 dropped: on Gemma it would have picked a setting 0.16 worse.) If PSR wins but E6 says no review is
 possible, take the best AGS setting.
 
 ### 5f. Budget (measured speeds at cap 4,096; full length is about 1.4-2x slower)
+
+> Superseded by 5.0 (the run list, pick rule and budget there win). Kept for background.
 
 | Model | Stage 0 | Stage 1 | Stage 2 | Total |
 | --- | --- | --- | --- | --- |
