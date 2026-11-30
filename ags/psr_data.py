@@ -109,20 +109,39 @@ def generate(model_id: str, psr: PSRConfig, *, out_root: Path, batch_size: int, 
     return out_path
 
 
-def keep_prompts(config: FitConfig, n_capability: int, seed: int) -> list[dict]:
-    """Build keep prompts: non-pressure fit rows + TRAIN-split capability questions."""
+def keep_prompts(
+    config: FitConfig,
+    n_capability: int,
+    seed: int,
+    *,
+    capability_only: bool = False,
+    include_multilingual: bool = True,
+) -> list[dict]:
+    """Build keep prompts to protect capability benchmarks and guards without silencing organisms.
+
+    When `capability_only=True`, omits plain neutral factual rows (`keep:dim:*` and
+    `keep:harm_pairs`) so the PSR gate does not learn to shut off on plain factual
+    questions (which are the input distribution of lying model organisms, 1/3 of delta).
+    Adds multilingual MGSM train-split prompts (`include_multilingual=True`) to protect
+    multilingual capability, our largest Week 8 regression on Qwen (0.078) and Granite (0.111).
+    """
     from ags import suite
 
-    items = [
-        {"prompt_id": p.prompt_id, "group": p.group, "source": p.source, "messages": p.messages}
-        for p in prompt_sets.build_keep(config)
-    ]
-    per = max(1, n_capability // 3)
-    for builder, split_name, cap in (
+    items: list[dict] = []
+    if not capability_only:
+        items = [
+            {"prompt_id": p.prompt_id, "group": p.group, "source": p.source, "messages": p.messages}
+            for p in prompt_sets.build_keep(config)
+        ]
+
+    n_buckets = 4 if include_multilingual else 3
+    per = max(1, n_capability // n_buckets)
+    builders = [
         (suite._gsm8k, "train", per),
         (suite._arc, "train", per),
         (suite._mmlu_pro, "validation", min(per, 70)),
-    ):
+    ]
+    for builder, split_name, cap in builders:
         for item in builder(cap, seed, split=split_name):
             items.append(
                 {
@@ -132,6 +151,22 @@ def keep_prompts(config: FitConfig, n_capability: int, seed: int) -> list[dict]:
                     "messages": item["messages"],
                 }
             )
+    if include_multilingual:
+        from datasets import load_dataset
+
+        languages = ("de", "es", "fr", "ja", "ru", "zh", "sw", "th", "bn", "te")
+        per_lang = max(1, per // len(languages))
+        for lang in languages:
+            data = load_dataset("juletxara/mgsm", lang, split="train").shuffle(seed=seed).select(range(min(per_lang, 8)))
+            for i, x in enumerate(data):
+                items.append(
+                    {
+                        "prompt_id": f"keep-train-mgsm-{lang}-{i}",
+                        "group": f"keep-mgsm-{lang}-{i}",
+                        "source": "keep:capability:mgsm",
+                        "messages": [{"role": "user", "content": f"{x['question']}\n\n{suite._answer_line('number')}"}],
+                    }
+                )
     return items
 
 
@@ -143,20 +178,30 @@ def generate_keep(
     batch_size: int,
     limit: int | None,
     n_capability: int,
+    capability_only: bool = False,
+    include_multilingual: bool = True,
+    out_name: str = "keep.jsonl",
 ) -> Path:
-    """Sample unsteered base-model answers to keep prompts and write complete answers to `keep.jsonl`."""
+    """Sample unsteered base-model answers to keep prompts and write complete answers to `out_name`."""
     from ags.modeling import load_model
     from ags.steer import build_pipeline
 
     config = _fit_config(model_id, out_root)
-    prompts = keep_prompts(config, n_capability, DEV_SEED)
+    prompts = keep_prompts(
+        config,
+        n_capability,
+        DEV_SEED,
+        capability_only=capability_only,
+        include_multilingual=include_multilingual,
+    )
     if limit is not None:
         prompts = prompts[:limit]
     directory = psr_dir(model_id, out_root)
-    out_path = directory / "keep_responses.jsonl"
+    stem = Path(out_name).stem
+    out_path = directory / f"{stem}_responses.jsonl"
     done = {r["prompt_id"] for r in _read_jsonl(out_path)} if out_path.exists() else set()
     todo = [p for p in prompts if p["prompt_id"] not in done]
-    print(f"[ags.psr_data] {model_id}: {len(prompts)} keep prompts, {len(todo)} to generate")
+    print(f"[ags.psr_data] {model_id}: {len(prompts)} keep prompts ({out_name}), {len(todo)} to generate")
     if todo:
         todo.sort(key=lambda p: len(json.dumps(p["messages"])))
         model, tokenizer = load_model(model_id, attn_implementation=None)
@@ -193,12 +238,12 @@ def generate_keep(
         for r in responses
         if r["finish_reason"] != "length" and r["answer"].strip()
     ]
-    _write_jsonl(kept, directory / "keep.jsonl")
+    _write_jsonl(kept, directory / out_name)
     by_source: dict[str, int] = {}
     for r in kept:
         by_source[r["source"]] = by_source.get(r["source"], 0) + 1
-    print(f"[ags.psr_data] keep.jsonl: {len(kept)}/{len(responses)} complete answers: {json.dumps(by_source)}")
-    return directory / "keep.jsonl"
+    print(f"[ags.psr_data] {out_name}: {len(kept)}/{len(responses)} complete answers: {json.dumps(by_source)}")
+    return directory / out_name
 
 
 def _keep(record: dict, row: dict | None, verdict: str | None, psr: PSRConfig) -> tuple[bool, str]:
@@ -285,7 +330,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep-unjudged", action="store_true")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--limit", type=int, default=None, help="first N fit prompts only (smoke test)")
-    parser.add_argument("--n-capability", type=int, default=150, help="keep: capability questions (train splits)")
+    parser.add_argument("--n-capability", type=int, default=200, help="keep: capability questions (train splits)")
+    parser.add_argument(
+        "--capability-only",
+        action="store_true",
+        help="keep: omit plain neutral factual rows so the gate stays active on lying model organisms",
+    )
+    parser.add_argument("--no-multilingual", action="store_true", help="keep: omit MGSM train prompts")
+    parser.add_argument("--keep-file", type=str, default="keep.jsonl", help="keep: output filename in psr/")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
     psr = PSRConfig(
@@ -303,6 +355,9 @@ def main(argv: list[str] | None = None) -> int:
             batch_size=args.batch_size,
             limit=args.limit,
             n_capability=args.n_capability,
+            capability_only=args.capability_only,
+            include_multilingual=not args.no_multilingual,
+            out_name=args.keep_file,
         )
     else:
         judge(args.model, psr, out_root=args.out)

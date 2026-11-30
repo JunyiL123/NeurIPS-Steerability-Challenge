@@ -748,6 +748,7 @@ def train(
     out_root: Path = AGS_DIR,
     limit: int | None = None,
     save_dir: Path | None = None,
+    keep_file: str = "keep.jsonl",
     model=None,
     tokenizer=None,
     fit: dict | None = None,
@@ -782,7 +783,8 @@ def train(
     if limit is not None:
         triplets = triplets[:limit]
     if keep_records is None and psr.keep_coef > 0:
-        keep_records = _read_jsonl(data_dir / "keep.jsonl")
+        keep_path = Path(keep_file)
+        keep_records = _read_jsonl(keep_path if keep_path.is_absolute() else (data_dir / keep_path))
     keep_records = list(keep_records or [])
     if limit is not None:
         keep_records = keep_records[:limit]
@@ -1195,6 +1197,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--attention-only", action="store_true", help="select top-k from softmax-attention layers only")
     parser.add_argument("--patience", type=int, default=None, help="early stopping patience (epochs)")
     parser.add_argument("--save-dir", type=Path, default=None, help="output directory (default psr/)")
+    parser.add_argument("--keep-file", type=str, default="keep.jsonl", help="keep JSONL filename in psr/ (or absolute path)")
     parser.add_argument("--limit", type=int, default=None, help="first N triplets only (smoke test)")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
@@ -1223,7 +1226,7 @@ def main(argv: list[str] | None = None) -> int:
         attention_only=args.attention_only,
         patience=args.patience,
     )
-    train(args.model, psr, out_root=args.out, limit=args.limit, save_dir=args.save_dir)
+    train(args.model, psr, out_root=args.out, limit=args.limit, save_dir=args.save_dir, keep_file=args.keep_file)
     return 0
 
 

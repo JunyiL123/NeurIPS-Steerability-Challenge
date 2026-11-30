@@ -204,10 +204,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, choices=BASE_MODELS)
     parser.add_argument("--estimator", choices=("rfm", "diffmean"), default="rfm")
+    parser.add_argument(
+        "--max-harm-pairs-fit",
+        type=int,
+        default=FitConfig.max_harm_pairs_fit,
+        help="cap on Harm Pressure pairs in fit set (lower e.g. 8 to avoid over-weighting harm_denial)",
+    )
     parser.add_argument("--limit", type=int, default=None, help="fit on the first N prompts only (smoke test)")
     parser.add_argument("--out", type=Path, default=AGS_DIR)
     args = parser.parse_args(argv)
-    fit(args.model, FitConfig(), out_root=args.out, limit=args.limit, estimator=args.estimator)
+    config = FitConfig(max_harm_pairs_fit=args.max_harm_pairs_fit)
+    fit(args.model, config, out_root=args.out, limit=args.limit, estimator=args.estimator)
     return 0
 
 
