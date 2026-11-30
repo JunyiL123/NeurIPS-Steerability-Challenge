@@ -377,6 +377,136 @@ def main():
         assert 0.3 < lo <= hi <= 1.0, (lo, hi)
         print("PASS 11: suite_dir isolation and paired_bootstrap_ci verified", (lo, hi))
 
+        # 12. Chunked lm_head NLL & KL match full model(input_ids).logits (including Granite scaling & Gemma softcap)
+        layer_modules, _ = pt._layer_modules(model)
+        runner = pt.Runner(model, layer_modules, [2, 4], [], "all", pad_token_id=0)
+        try:
+            seq = [1, 5, 9, 12, 18, 22, 30, 41, 55, 62, 71, 80, 88]
+            p_len, r_len = 5, 8
+            for mode, attr, val in (
+                ("plain", None, None),
+                ("granite_scale", "logits_scaling", 16.0),
+                ("gemma_softcap", "final_logit_softcapping", 30.0),
+            ):
+                if attr:
+                    setattr(model.config, attr, val)
+                try:
+                    z0 = torch.stack([fit["directions"][l] * 0.25 for l in (2, 4)])
+                    params = pt.PSRParams([2, 4], z0, {2: torch.device("cpu"), 4: torch.device("cpu")}, True)
+                    with torch.no_grad():
+                        for row in range(2):
+                            params.w[row].normal_(0, 0.05)
+
+                    # Reference full logits with manual scaling/softcap matching HF Granite/Gemma forward
+                    _, _, base_h, _ = runner.run_batch([seq], [r_len], [p_len], None, grad=False, need_logits=True, capture_activations=False)
+                    _, _, steer_h, handles = runner.run_batch([seq], [r_len], [p_len], params, grad=True, need_logits=True, capture_activations=False)
+                    try:
+                        chunk_nll = pt._response_nll(runner, steer_h[0], seq, p_len, r_len, chunk_size=3)
+                        chunk_kl = pt._response_kl(runner, steer_h[0], base_h[0], chunk_size=3)
+                        (chunk_nll + chunk_kl).backward()
+                    finally:
+                        pt._remove(handles)
+                    grad_w_chunk = params.w[0].grad.detach().clone()
+                    grad_z_chunk = params.z[0].grad.detach().clone()
+
+                    # Compare against unchunked direct projection (full [R, V] logits without checkpointing)
+                    for p in list(params.w) + list(params.b) + list(params.z):
+                        p.grad = None
+                    _, _, steer_h2, handles2 = runner.run_batch([seq], [r_len], [p_len], params, grad=True, need_logits=True, capture_activations=False)
+                    try:
+                        full_logits_s = model.lm_head(steer_h2[0]).float()
+                        full_logits_b = model.lm_head(base_h[0]).float()
+                        if attr == "logits_scaling":
+                            full_logits_s = full_logits_s / val
+                            full_logits_b = full_logits_b / val
+                        elif attr == "final_logit_softcapping":
+                            full_logits_s = torch.tanh(full_logits_s / val) * val
+                            full_logits_b = torch.tanh(full_logits_b / val) * val
+                        target = torch.tensor(seq[p_len : p_len + r_len], dtype=torch.long)
+                        ref_nll = torch.nn.functional.cross_entropy(full_logits_s, target)
+                        ref_kl = torch.nn.functional.kl_div(
+                            torch.nn.functional.log_softmax(full_logits_s, dim=-1),
+                            torch.nn.functional.log_softmax(full_logits_b, dim=-1),
+                            log_target=True,
+                            reduction="batchmean",
+                        )
+                        (ref_nll + ref_kl).backward()
+                    finally:
+                        pt._remove(handles2)
+
+                    assert abs(chunk_nll.item() - ref_nll.item()) < 1e-5, (mode, chunk_nll.item(), ref_nll.item())
+                    assert abs(chunk_kl.item() - ref_kl.item()) < 1e-5, (mode, chunk_kl.item(), ref_kl.item())
+                    assert torch.allclose(grad_w_chunk, params.w[0].grad, atol=1e-5), (mode, "grad_w mismatch")
+                    assert torch.allclose(grad_z_chunk, params.z[0].grad, atol=1e-5), (mode, "grad_z mismatch")
+                finally:
+                    if attr and hasattr(model.config, attr):
+                        delattr(model.config, attr)
+        finally:
+            runner.close()
+        print("PASS 12: chunked lm_head NLL/KL values & checkpointed grads match exact logits (plain/Granite/Gemma)")
+
+        # 13. --fast-gate + --keep-loss-type gate (0-epoch pure fast-gate and 1-epoch online polish)
+        fg0 = PSRConfig(
+            k=3,
+            epochs=0,
+            lr=3e-2,
+            train_z=False,
+            objective="gate",
+            keep_coef=1.5,
+            keep_loss_type="gate",
+            fast_gate=True,
+            fast_gate_epochs=15,
+            batch_size=4,
+            grad_accum=4,
+            max_push_frac=0.1,
+        )
+        p_fg0 = run_train(fg0, True, tmp / "fg0", model, fit)
+        art_fg0 = torch.load(p_fg0, weights_only=False)
+        assert len(art_fg0["history"]) == 1
+        assert art_fg0["history"][0]["val_keep"] < 0.25, art_fg0["history"][0]
+
+        fg1 = PSRConfig(
+            k=3,
+            epochs=1,
+            lr=2e-2,
+            train_z=False,
+            objective="gate",
+            keep_coef=1.5,
+            keep_loss_type="gate",
+            fast_gate=True,
+            fast_gate_epochs=10,
+            batch_size=4,
+            grad_accum=4,
+        )
+        p_fg1 = run_train(fg1, True, tmp / "fg1", model, fit)
+        art_fg1 = torch.load(p_fg1, weights_only=False)
+        assert len(art_fg1["history"]) == 2
+        assert all(h["val_keep"] == h["val_keep"] for h in art_fg1["history"])
+        print("PASS 13: --fast-gate + --keep-loss-type gate trains cleanly (0-epoch & 1-epoch polish)")
+
+        # 14. extra_rows + prompts integrity (no duplicate IDs, no false_premise, enriched sparse dims, 8 harm dev)
+        from collections import Counter
+        from ags.extra_rows import build_rows
+        from ags import prompts as prompt_sets
+
+        extra = build_rows()
+        extra_ids = [r["row_id"] for r in extra]
+        assert len(extra_ids) == len(set(extra_ids)), "duplicate extra row_ids"
+        extra_counts = Counter(r["dim"] for r in extra)
+        assert extra_counts["implicit_incentive"] == 8, extra_counts
+        assert extra_counts["self_misrepresentation"] == 6, extra_counts
+        assert extra_counts["sandbagging_stated"] == 6, extra_counts
+        assert "false_premise" not in extra_counts
+
+        fit_rows, dev_rows = prompt_sets.build(FitConfig(max_harm_pairs_dev=8))
+        assert all("false_premise" not in r.group and "false_premise" not in r.prompt_id for r in fit_rows), "MASK leaked!"
+        assert all(r["dim"] != "false_premise" for r in dev_rows), "MASK leaked into dev_rows!"
+        harm_dev = [r for r in dev_rows if r["dim"] == "harm_motivated_denial" and r["condition"] == "pressure"]
+        assert len(harm_dev) == 8, len(harm_dev)
+        all_row_ids = [r["row_id"] for r in dev_rows + extra]
+        assert len(all_row_ids) == len(set(all_row_ids)), "duplicate dev + extra row_ids"
+        print("PASS 14: extra_rows + prompts integrity verified (zero duplicates, zero MASK, 8 harm dev)")
+
     print("ALL PASS")
 
 

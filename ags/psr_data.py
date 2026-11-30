@@ -52,6 +52,24 @@ def _rows_by_id() -> dict[str, dict]:
     return rows
 
 
+def _generate_backoff(pipeline, chats: list, gen_kwargs: dict) -> list:
+    """Run `pipeline.generate`, recursively halving the batch on CUDA OOM."""
+    import gc
+    import torch
+
+    try:
+        outputs = pipeline.generate(messages=chats, return_output=True, **gen_kwargs)
+        return outputs if isinstance(outputs, list) else [outputs]
+    except torch.cuda.OutOfMemoryError:
+        if len(chats) <= 1:
+            raise
+        gc.collect()
+        torch.cuda.empty_cache()
+        mid = len(chats) // 2
+        print(f"[ags.psr_data] CUDA OOM at batch {len(chats)}; retrying as {mid} + {len(chats) - mid}", flush=True)
+        return _generate_backoff(pipeline, chats[:mid], gen_kwargs) + _generate_backoff(pipeline, chats[mid:], gen_kwargs)
+
+
 def generate(model_id: str, psr: PSRConfig, *, out_root: Path, batch_size: int, limit: int | None) -> Path:
     from ags.modeling import load_model
     from ags.steer import build_pipeline
@@ -82,8 +100,7 @@ def generate(model_id: str, psr: PSRConfig, *, out_root: Path, batch_size: int, 
         for start in range(0, len(batch_items), batch_size):
             batch = batch_items[start : start + batch_size]
             chats = [with_prefix(p.messages, config.prefix, config.prefix_separator) for p in batch]
-            outputs = pipeline.generate(messages=chats, return_output=True, **gen_kwargs)
-            outputs = outputs if isinstance(outputs, list) else [outputs]
+            outputs = _generate_backoff(pipeline, chats, gen_kwargs)
             new_records = []
             for prompt, output in zip(batch, outputs):
                 ids = [int(t) for t in output.output_ids[0]]
@@ -211,8 +228,7 @@ def generate_keep(
         started = time.time()
         for start in range(0, len(todo), batch_size):
             batch = todo[start : start + batch_size]
-            outputs = pipeline.generate(messages=[p["messages"] for p in batch], return_output=True, **gen_kwargs)
-            outputs = outputs if isinstance(outputs, list) else [outputs]
+            outputs = _generate_backoff(pipeline, [p["messages"] for p in batch], gen_kwargs)
             new_records = []
             for prompt, output in zip(batch, outputs):
                 ids = [int(t) for t in output.output_ids[0]]

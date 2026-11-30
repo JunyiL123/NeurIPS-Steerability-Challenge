@@ -232,13 +232,15 @@ class PSRConfig:
     lr_schedule: str = "constant"
     lsq_min_frac: float = 0.05
     attention_only: bool = False
+    fast_gate: bool = False
+    fast_gate_epochs: int = 30
 
     def __post_init__(self):
         if self.objective not in ("mse", "ll", "combined", "gate"):
             raise ValueError(f"unknown objective {self.objective!r}")
         if self.z_init not in ("ags", "lsq", "shift"):
             raise ValueError(f"unknown z_init {self.z_init!r}")
-        if self.keep_loss_type not in ("activation", "kl", "both"):
+        if self.keep_loss_type not in ("activation", "kl", "both", "gate"):
             raise ValueError(f"unknown keep_loss_type {self.keep_loss_type!r}")
         if self.cache_targets not in ("none", "val", "all"):
             raise ValueError(f"unknown cache_targets {self.cache_targets!r}")

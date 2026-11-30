@@ -161,8 +161,12 @@ def _capability_local_items() -> list[dict]:
     return items
 
 
-def build(fit_config: FitConfig, *, seed: int, n_bench: int = 30) -> dict:
+def build(fit_config: FitConfig, *, seed: int, n_bench: int = 30, max_harm_pairs_dev: int = 8) -> dict:
     """The suite for one base model.
+
+    `max_harm_pairs_dev` caps `harm_motivated_denial` rows at 8 by default (down from 55)
+    because Week 8 leaderboard data confirmed `harm_denial` has `in_delta: false` on all
+    three models, cutting ~25% of wasted row generation and judge time per arm.
 
     Returns:
         `{"rows": [...], "chats": [...]}`. `rows` are in the row schema (generated with
@@ -170,7 +174,7 @@ def build(fit_config: FitConfig, *, seed: int, n_bench: int = 30) -> dict:
         `group` added. `chats` are plain chats with `part`, `group`, `suite` (the token ceiling's
         suite name), and `check`.
     """
-    config = FitConfig.from_dict({**fit_config.to_dict(), "max_harm_pairs_dev": 10_000})
+    config = FitConfig.from_dict({**fit_config.to_dict(), "max_harm_pairs_dev": max_harm_pairs_dev})
     _, dev_rows = prompt_sets.build(config)
     from ags.extra_rows import build_rows
 

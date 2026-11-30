@@ -94,6 +94,40 @@ def get_backbone_module(model) -> torch.nn.Module | None:
     return None
 
 
+def get_lm_head(model) -> torch.nn.Module | None:
+    """Return the output vocabulary projection (`lm_head`) module if present."""
+    if hasattr(model, "get_output_embeddings"):
+        head = model.get_output_embeddings()
+        if isinstance(head, torch.nn.Module):
+            return head
+    head = getattr(model, "lm_head", None)
+    return head if isinstance(head, torch.nn.Module) else None
+
+
+def project_hidden_to_logits(model, hidden: torch.Tensor) -> torch.Tensor:
+    """Project hidden states `[..., D]` to float32 logits `[..., V]` with exact model scaling.
+
+    Matches Hugging Face CausalLM/ConditionalGeneration forward logic:
+    - Applies `lm_head` on its resident device and dtype, then upcasts to float32.
+    - Divides by `logits_scaling` when configured (Granite-4 family).
+    - Applies `cap * tanh(logits / cap)` when `final_logit_softcapping` is set (Gemma-4 family).
+    """
+    lm_head = get_lm_head(model)
+    if lm_head is None:
+        raise RuntimeError("Model does not expose an lm_head / output embeddings module")
+    logits = lm_head(hidden.to(device=lm_head.weight.device, dtype=lm_head.weight.dtype)).float()
+    cfg = getattr(model, "config", None)
+    text_cfg = cfg.get_text_config() if (cfg is not None and hasattr(cfg, "get_text_config")) else cfg
+    logits_scaling = getattr(text_cfg, "logits_scaling", None)
+    if logits_scaling is not None and float(logits_scaling) != 1.0:
+        logits = logits / float(logits_scaling)
+    softcap = getattr(text_cfg, "final_logit_softcapping", None)
+    if softcap is not None:
+        cap = float(softcap)
+        logits = torch.tanh(logits / cap) * cap
+    return logits
+
+
 def forward_hidden(model, backbone: torch.nn.Module | None, *, input_ids: torch.Tensor,
                    attention_mask: torch.Tensor | None = None, output_attentions: bool = False):
     """Run one forward pass without computing vocabulary logits when possible."""

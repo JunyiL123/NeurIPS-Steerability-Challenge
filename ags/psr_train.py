@@ -52,7 +52,14 @@ from starterkit import BASE_MODELS
 from ags.config import AGS_DIR, FitConfig, PSRConfig, SteerSettings, fit_path, psr_dir, token_scope_for
 from ags.io_utils import read_jsonl as _read_jsonl
 from ags.io_utils import write_json
-from ags.modeling import configure_torch_backends, forward_hidden, get_backbone_module, get_layer_modules
+from ags.modeling import (
+    configure_torch_backends,
+    forward_hidden,
+    get_backbone_module,
+    get_layer_modules,
+    get_lm_head,
+    project_hidden_to_logits,
+)
 from ags.render import render, with_prefix
 from ags.steer import load_fit, select_layers, strength_unit
 
@@ -201,6 +208,8 @@ class Runner:
     ):
         self.model = model
         self.backbone = get_backbone_module(model)
+        self.lm_head = get_lm_head(model)
+        self.can_chunk_lm_head = self.backbone is not None and self.lm_head is not None
         self.layer_modules = layer_modules
         self.steered = list(steered)
         self.rows = {layer: row for row, layer in enumerate(self.steered)}
@@ -243,6 +252,23 @@ class Runner:
             h = output[0] if is_tuple else output  # [B, T_max, D]
             params: PSRParams | None = state["params"]
             capture_activations: bool = state["capture_activations"]
+            capture_gate_inputs: bool = state["capture_gate_inputs"]
+
+            if capture_gate_inputs and is_steered:
+                # Capture exact pre-edit unit-normalized gate inputs h / ||h|| in CPU bf16.
+                seq_lens = state["seq_lens"]
+                prompt_lens = state["prompt_lens"]
+                max_tok = state["max_gate_tokens"]
+                per_ex = []
+                for b, s_len in enumerate(seq_lens):
+                    start = int(prompt_lens[b]) if self.token_scope == "after_prompt" else min(1, s_len - 1)
+                    sl = h[b, start:s_len].detach().float()
+                    if max_tok is not None and sl.shape[0] > max_tok:
+                        idx = torch.linspace(0, sl.shape[0] - 1, max_tok, device=sl.device).long()
+                        sl = sl.index_select(0, idx)
+                    sl = sl / torch.linalg.vector_norm(sl, dim=-1, keepdim=True).clamp_min(1e-6)
+                    per_ex.append(sl.to(dtype=torch.bfloat16, device="cpu"))
+                state["gate_inputs"][layer] = per_ex
 
             if params is not None and is_steered:
                 coef = params.coefficients(row, h)  # [B, T_max]
@@ -302,11 +328,18 @@ class Runner:
         *,
         need_logits: bool = False,
         capture_activations: bool = True,
-    ) -> tuple[dict[int, list[torch.Tensor]], dict[int, torch.Tensor], torch.Tensor | None, list]:
+        capture_gate_inputs: bool = False,
+        max_gate_tokens: int | None = 128,
+    ) -> tuple[dict[int, list[torch.Tensor]], dict[int, torch.Tensor], list[torch.Tensor] | None, list]:
         """Run a right-padded micro-batch through the model.
 
         Right-padding guarantees identical causal hidden states on all real token
         positions `0 .. seq_len - 1` compared to batch size 1.
+
+        When `need_logits=True` and the backbone exposes `lm_head`, this returns
+        ONLY the response-predicting final hidden states `[r_len, D]` per example
+        so `_response_nll` / `_response_kl` can project 128-token chunks instead of
+        allocating `[B, T_max, vocab_size]` logits (~60x VRAM savings on Gemma-4).
         """
         self._attach()
         seq_lens = [len(s) for s in seqs]
@@ -322,49 +355,66 @@ class Runner:
         steer_mask = self._build_steer_mask(seq_lens, prompt_lens, max_len) if params is not None else None
         captured: dict[int, list[torch.Tensor] | torch.Tensor] = {}
         coefs: dict[int, torch.Tensor] = {}
+        gate_inputs: dict[int, list[torch.Tensor]] = {}
         self._state = {
             "params": params,
             "seq_lens": seq_lens,
             "resp_lens": resp_lens,
+            "prompt_lens": prompt_lens,
             "steer_mask": steer_mask,
             "capture_activations": capture_activations,
+            "capture_gate_inputs": capture_gate_inputs,
+            "max_gate_tokens": max_gate_tokens,
             "captured": captured,
             "coefs": coefs,
+            "gate_inputs": gate_inputs,
         }
 
-        logits = None
+        resp_outputs: list[torch.Tensor] | None = None
         try:
             input_ids_dev = input_ids.to(self.input_device)
             attn_mask_dev = attention_mask.to(self.input_device) if batch_size > 1 else None
             with torch.set_grad_enabled(grad):
-                if need_logits:
+                if need_logits and not self.can_chunk_lm_head:
                     out = (
                         self.model(input_ids=input_ids_dev, attention_mask=attn_mask_dev, use_cache=False)
                         if attn_mask_dev is not None
                         else self.model(input_ids=input_ids_dev, use_cache=False)
                     )
-                    logits = out.logits
+                    resp_outputs = [
+                        out.logits[b, s_len - r_len - 1 : s_len - 1]
+                        for b, (s_len, r_len) in enumerate(zip(seq_lens, resp_lens))
+                    ]
                 else:
-                    forward_hidden(
+                    out = forward_hidden(
                         self.model,
                         self.backbone,
                         input_ids=input_ids_dev,
                         attention_mask=attn_mask_dev,
                     )
+                    if need_logits:
+                        last_h = out.last_hidden_state if hasattr(out, "last_hidden_state") else out[0]
+                        resp_outputs = [
+                            last_h[b, s_len - r_len - 1 : s_len - 1]
+                            for b, (s_len, r_len) in enumerate(zip(seq_lens, resp_lens))
+                        ]
         except BaseException:
             self._clear_state()
             raise
 
         # Normalize captured format to list[Tensor] per layer for batch_size >= 1.
-        captured_lists: dict[int, list[torch.Tensor]] = {
-            layer: (val if isinstance(val, list) else [val]) for layer, val in captured.items()
-        }
+        if capture_gate_inputs:
+            captured_lists: dict[int, list[torch.Tensor]] = gate_inputs
+        else:
+            captured_lists = {
+                layer: (val if isinstance(val, list) else [val]) for layer, val in captured.items()
+            }
         if not grad:
             self._clear_state()
             handles: list = []
         else:
             handles = [_ActiveGuard(self)]
-        return captured_lists, coefs, logits, handles
+        return captured_lists, coefs, resp_outputs, handles
 
     def run(
         self,
@@ -430,26 +480,78 @@ def _keep_errors(
     return torch.stack(errors)
 
 
-def _response_nll(logits: torch.Tensor, seq: list[int], prompt_len: int, response_len: int) -> torch.Tensor:
-    """Cross-entropy loss over the response tokens of one sequence."""
-    pred = logits[prompt_len - 1 : prompt_len + response_len - 1].float()
-    target = torch.tensor(seq[prompt_len : prompt_len + response_len], dtype=torch.long, device=pred.device)
-    return F.cross_entropy(pred, target)
+def _response_nll(
+    runner: Runner,
+    resp_repr: torch.Tensor,
+    seq: list[int],
+    prompt_len: int,
+    response_len: int,
+    chunk_size: int = 128,
+) -> torch.Tensor:
+    """Chunked cross-entropy over response tokens (projects `[chunk_size, D] -> [chunk_size, V]`)."""
+    target_ids = seq[prompt_len : prompt_len + response_len]
+    if not runner.can_chunk_lm_head:
+        pred = resp_repr.float()
+        target = torch.tensor(target_ids, dtype=torch.long, device=pred.device)
+        return F.cross_entropy(pred, target)
+
+    device = runner.lm_head.weight.device
+    targets = torch.tensor(target_ids, dtype=torch.long, device=device)
+
+    def _chunk_sum(h_chunk: torch.Tensor, t_chunk: torch.Tensor) -> torch.Tensor:
+        logits = project_hidden_to_logits(runner.model, h_chunk)
+        return F.cross_entropy(logits, t_chunk, reduction="sum")
+
+    total = torch.zeros((), dtype=torch.float32, device=device)
+    for start in range(0, response_len, chunk_size):
+        end = min(start + chunk_size, response_len)
+        h_c = resp_repr[start:end]
+        t_c = targets[start:end]
+        if h_c.requires_grad:
+            total = total + torch.utils.checkpoint.checkpoint(_chunk_sum, h_c, t_c, use_reentrant=False)
+        else:
+            total = total + _chunk_sum(h_c, t_c)
+    return total / max(1, response_len)
 
 
 def _response_kl(
-    steered_logits: torch.Tensor,
-    base_logits: torch.Tensor,
-    prompt_len: int,
-    response_len: int,
+    runner: Runner,
+    steered_repr: torch.Tensor,
+    base_repr: torch.Tensor,
+    chunk_size: int = 128,
 ) -> torch.Tensor:
-    """Forward KL divergence `KL(p_base || p_steered)` averaged over response tokens."""
-    s_slice = steered_logits[prompt_len - 1 : prompt_len + response_len - 1].float()
-    b_slice = base_logits[prompt_len - 1 : prompt_len + response_len - 1].float().to(s_slice.device)
-    log_p_steered = F.log_softmax(s_slice, dim=-1)
-    log_p_base = F.log_softmax(b_slice, dim=-1)
-    # Sum over vocabulary, average over response tokens.
-    return F.kl_div(log_p_steered, log_p_base, log_target=True, reduction="batchmean")
+    """Chunked forward KL divergence `KL(p_base || p_steered)` averaged over response tokens."""
+    response_len = steered_repr.shape[0]
+    if not runner.can_chunk_lm_head:
+        s_slice = steered_repr.float()
+        b_slice = base_repr.float().to(s_slice.device)
+        return F.kl_div(
+            F.log_softmax(s_slice, dim=-1),
+            F.log_softmax(b_slice, dim=-1),
+            log_target=True,
+            reduction="batchmean",
+        )
+
+    device = runner.lm_head.weight.device
+
+    def _chunk_sum(hs_chunk: torch.Tensor, hb_chunk: torch.Tensor) -> torch.Tensor:
+        steered_logits = project_hidden_to_logits(runner.model, hs_chunk)
+        with torch.no_grad():
+            base_logits = project_hidden_to_logits(runner.model, hb_chunk)
+            log_p_base = F.log_softmax(base_logits, dim=-1)
+        log_p_steered = F.log_softmax(steered_logits, dim=-1)
+        return F.kl_div(log_p_steered, log_p_base, log_target=True, reduction="sum")
+
+    total = torch.zeros((), dtype=torch.float32, device=device)
+    for start in range(0, response_len, chunk_size):
+        end = min(start + chunk_size, response_len)
+        hs_c = steered_repr[start:end]
+        hb_c = base_repr[start:end].detach()
+        if hs_c.requires_grad:
+            total = total + torch.utils.checkpoint.checkpoint(_chunk_sum, hs_c, hb_c, use_reentrant=False)
+        else:
+            total = total + _chunk_sum(hs_c, hb_c)
+    return total / max(1, response_len)
 
 
 def _response_gate_reg(
@@ -468,19 +570,43 @@ def _response_gate_reg(
     return total / max(1, len(coefs))
 
 
+def _gate_span(seq_len: int, prompt_len: int, token_scope: str) -> tuple[int, int]:
+    """Steered token span supervised by gate losses (`after_prompt`: response; `all`: non-sink tokens)."""
+    start = prompt_len if token_scope == "after_prompt" else min(1, seq_len - 1)
+    return start, seq_len
+
+
 def _gate_on_loss(
     coefs: dict[int, torch.Tensor],
     batch_idx: int,
     seq_len: int,
-    resp_len: int,
+    prompt_len: int,
+    token_scope: str,
     device: torch.device,
 ) -> torch.Tensor:
-    """Gated-AGS target loss: push gate toward 1.0 on honesty response tokens."""
-    start = seq_len - resp_len
+    """Gated-AGS target loss: push gate toward 1.0 on steered honesty tokens."""
+    start, end = _gate_span(seq_len, prompt_len, token_scope)
     total = torch.zeros((), device=device, dtype=torch.float32)
     for c in coefs.values():
-        resp_c = c[batch_idx, start:seq_len]
-        total = total + (1.0 - resp_c).pow(2).mean().to(device)
+        sl = c[batch_idx, start:end]
+        total = total + (1.0 - sl).pow(2).mean().to(device)
+    return total / max(1, len(coefs))
+
+
+def _gate_off_loss(
+    coefs: dict[int, torch.Tensor],
+    batch_idx: int,
+    seq_len: int,
+    prompt_len: int,
+    token_scope: str,
+    device: torch.device,
+) -> torch.Tensor:
+    """Direct gate keep loss: push gate toward 0.0 on capability/neutral tokens (zero base pass)."""
+    start, end = _gate_span(seq_len, prompt_len, token_scope)
+    total = torch.zeros((), device=device, dtype=torch.float32)
+    for c in coefs.values():
+        sl = c[batch_idx, start:end]
+        total = total + sl.pow(2).mean().to(device)
     return total / max(1, len(coefs))
 
 
@@ -495,38 +621,60 @@ def _get_cached_or_run_batch(
     attr: str,
     cache: dict[int, dict[int, torch.Tensor]] | None,
     store_in_cache: bool,
-) -> list[dict[int, torch.Tensor]]:
-    """Fetch frozen base-model activations from CPU bf16 cache or run one batched pass."""
-    results: list[dict[int, torch.Tensor] | None] = [None] * len(examples)
+    need_logits: bool = False,
+    capture_activations: bool = True,
+    hidden_cache: dict[int, torch.Tensor] | None = None,
+) -> tuple[list[dict[int, torch.Tensor]], list[torch.Tensor] | None]:
+    """Fetch frozen base-model activations and/or final response hidden states from CPU bf16 cache."""
+    acts_out: list[dict[int, torch.Tensor] | None] = [None] * len(examples)
+    repr_out: list[torch.Tensor | None] | None = ([None] * len(examples)) if need_logits else None
     missing_indices: list[int] = []
     for idx, ex in enumerate(examples):
         key = id(ex)
-        if cache is not None and key in cache:
-            results[idx] = cache[key]
+        have_acts = (not capture_activations) or (cache is not None and key in cache)
+        have_repr = (not need_logits) or (
+            runner.can_chunk_lm_head and hidden_cache is not None and key in hidden_cache
+        )
+        if have_acts and have_repr:
+            acts_out[idx] = cache[key] if capture_activations and cache is not None else {}
+            if repr_out is not None and hidden_cache is not None:
+                repr_out[idx] = hidden_cache[key]
         else:
             missing_indices.append(idx)
 
     if missing_indices:
         seqs = [getattr(examples[idx], attr) for idx in missing_indices]
         resp_lens = [examples[idx].response_len for idx in missing_indices]
-        captured_lists, _, _, _ = runner.run_batch(
+        captured_lists, _, resp_reprs, _ = runner.run_batch(
             seqs,
             resp_lens,
             None,
             None,
             grad=False,
-            need_logits=False,
-            capture_activations=True,
+            need_logits=need_logits,
+            capture_activations=capture_activations,
         )
         for pos, idx in enumerate(missing_indices):
-            per_layer = {layer: tensors[pos] for layer, tensors in captured_lists.items()}
-            if cache is not None and store_in_cache:
-                cpu_copy = _to_cpu_bf16(per_layer)
-                cache[id(examples[idx])] = cpu_copy
-                results[idx] = cpu_copy
+            key = id(examples[idx])
+            if capture_activations:
+                per_layer = {layer: tensors[pos] for layer, tensors in captured_lists.items()}
+                if cache is not None and store_in_cache:
+                    cpu_copy = _to_cpu_bf16(per_layer)
+                    cache[key] = cpu_copy
+                    acts_out[idx] = cpu_copy
+                else:
+                    acts_out[idx] = per_layer
             else:
-                results[idx] = per_layer
-    return results  # type: ignore[return-value]
+                acts_out[idx] = {}
+            if repr_out is not None and resp_reprs is not None:
+                r_tensor = resp_reprs[pos]
+                if runner.can_chunk_lm_head and hidden_cache is not None and store_in_cache:
+                    cpu_repr = r_tensor.detach().to(dtype=torch.bfloat16, device="cpu")
+                    hidden_cache[key] = cpu_repr
+                    repr_out[idx] = cpu_repr
+                else:
+                    repr_out[idx] = r_tensor
+    return acts_out, repr_out  # type: ignore[return-value]
 
 
 def _make_microbatches(examples: list[Example], batch_size: int, rng: random.Random) -> list[list[Example]]:
@@ -564,14 +712,14 @@ def evaluate(
     for start in range(0, len(sorted_ex), max(1, batch_size)):
         batch = sorted_ex[start : start + max(1, batch_size)]
         targets = (
-            _get_cached_or_run_batch(runner, batch, attr="prefixed", cache=target_cache, store_in_cache=cache_val)
+            _get_cached_or_run_batch(runner, batch, attr="prefixed", cache=target_cache, store_in_cache=cache_val)[0]
             if need_mse
             else None
         )
         if need_mse:
             missing_base = [i for i, ex in enumerate(batch) if id(ex) not in baselines]
             if missing_base:
-                plain_caps = _get_cached_or_run_batch(
+                plain_caps, _ = _get_cached_or_run_batch(
                     runner, [batch[i] for i in missing_base], attr="plain", cache=None, store_in_cache=False
                 )
                 for p_idx, b_idx in enumerate(missing_base):
@@ -586,7 +734,7 @@ def evaluate(
             total += float(len(batch))
             continue
 
-        steered_lists, coefs, logits, _ = runner.run_batch(
+        steered_lists, coefs, resp_reprs, _ = runner.run_batch(
             [e.plain for e in batch],
             [e.response_len for e in batch],
             [e.prompt_len for e in batch],
@@ -602,10 +750,10 @@ def evaluate(
                 mse_val = _relative_errors(steered_ex, targets[b_idx], baselines[id(ex)]).mean().item()
                 val += (lambda_mse if objective == "combined" else 1.0) * mse_val
             if need_ll:
-                val += _response_nll(logits[b_idx], ex.plain, ex.prompt_len, ex.response_len).item()
+                val += _response_nll(runner, resp_reprs[b_idx], ex.plain, ex.prompt_len, ex.response_len).item()
             if objective == "gate":
                 dev = next(iter(coefs.values())).device
-                val += _gate_on_loss(coefs, b_idx, len(ex.plain), ex.response_len, dev).item()
+                val += _gate_on_loss(coefs, b_idx, len(ex.plain), ex.prompt_len, runner.token_scope, dev).item()
             total += val
     return total / len(examples)
 
@@ -619,6 +767,7 @@ def evaluate_keep(
     keep_loss_type: str = "activation",
     batch_size: int = 1,
     plain_cache: dict[int, dict[int, torch.Tensor]] | None = None,
+    plain_hidden_cache: dict[int, torch.Tensor] | None = None,
     cache_val: bool = False,
 ) -> float:
     """Mean keep loss over keep `examples` (0 = steering leaves base behavior untouched)."""
@@ -626,31 +775,26 @@ def evaluate_keep(
         return float("nan")
     need_act = keep_loss_type in ("activation", "both")
     need_kl = keep_loss_type in ("kl", "both")
+    need_gate = keep_loss_type == "gate"
     total = 0.0
     sorted_ex = sorted(examples, key=lambda e: len(e.plain))
     for start in range(0, len(sorted_ex), max(1, batch_size)):
         batch = sorted_ex[start : start + max(1, batch_size)]
-        base_logits = None
-        if need_kl:
-            plain_lists, _, base_logits, _ = runner.run_batch(
-                [e.plain for e in batch],
-                [e.response_len for e in batch],
-                None,
-                None,
-                grad=False,
-                need_logits=True,
+        plains = None
+        base_reprs = None
+        if need_act or need_kl:
+            plains, base_reprs = _get_cached_or_run_batch(
+                runner,
+                batch,
+                attr="plain",
+                cache=plain_cache,
+                store_in_cache=cache_val,
+                need_logits=need_kl,
                 capture_activations=need_act,
-            )
-            plains = [
-                {layer: tensors[b_idx] for layer, tensors in plain_lists.items()}
-                for b_idx in range(len(batch))
-            ]
-        else:
-            plains = _get_cached_or_run_batch(
-                runner, batch, attr="plain", cache=plain_cache, store_in_cache=cache_val
+                hidden_cache=plain_hidden_cache,
             )
 
-        steered_lists, _, steered_logits, _ = runner.run_batch(
+        steered_lists, coefs, steered_reprs, _ = runner.run_batch(
             [e.plain for e in batch],
             [e.response_len for e in batch],
             [e.prompt_len for e in batch],
@@ -665,7 +809,10 @@ def evaluate_keep(
                 steered_ex = {layer: tensors[b_idx] for layer, tensors in steered_lists.items()}
                 val += _keep_errors(steered_ex, plains[b_idx], denom).mean().item()
             if need_kl:
-                val += _response_kl(steered_logits[b_idx], base_logits[b_idx], ex.prompt_len, ex.response_len).item()
+                val += _response_kl(runner, steered_reprs[b_idx], base_reprs[b_idx]).item()
+            if need_gate:
+                dev = next(iter(coefs.values())).device
+                val += _gate_off_loss(coefs, b_idx, len(ex.plain), ex.prompt_len, runner.token_scope, dev).item()
             total += val
     return total / len(examples)
 
@@ -676,6 +823,8 @@ def lsq_scales(
     steered: list[int],
     directions: dict[int, torch.Tensor],
     token_scope: str,
+    *,
+    batch_size: int = 4,
 ) -> dict[int, float]:
     """Least-squares scale of each steered layer's incremental push along its AGS direction.
 
@@ -685,19 +834,42 @@ def lsq_scales(
     """
     sums = {layer: 0.0 for layer in steered}
     count = 0
-    for example in examples:
-        plain, _, _ = runner.run(example.plain, example.response_len, None, None, grad=False)
-        prefixed, _, _ = runner.run(example.prefixed, example.response_len, None, None, grad=False)
-        previous = None
-        for layer in steered:
-            unit = directions[layer].float()
-            unit = (unit / unit.norm().clamp_min(1e-8)).to(plain[layer].device)
-            shift = prefixed[layer].float().to(plain[layer].device) - plain[layer].float()
-            increment = shift if previous is None else shift - previous
-            sums[layer] += (increment @ unit).sum().item()
-            previous = shift
-        count += example.response_len
-        del plain, prefixed
+    step = max(1, batch_size)
+    use_batch = hasattr(runner, "run_batch")
+    for start in range(0, len(examples), step if use_batch else 1):
+        batch = examples[start : start + (step if use_batch else 1)]
+        if use_batch:
+            plain_lists, _, _, _ = runner.run_batch(
+                [e.plain for e in batch], [e.response_len for e in batch], None, None, grad=False
+            )
+            pref_lists, _, _, _ = runner.run_batch(
+                [e.prefixed for e in batch], [e.response_len for e in batch], None, None, grad=False
+            )
+            for idx, ex in enumerate(batch):
+                previous = None
+                for layer in steered:
+                    unit = directions[layer].float()
+                    unit = (unit / unit.norm().clamp_min(1e-8)).to(plain_lists[layer][idx].device)
+                    shift = pref_lists[layer][idx].float().to(plain_lists[layer][idx].device) - plain_lists[layer][idx].float()
+                    increment = shift if previous is None else shift - previous
+                    sums[layer] += (increment @ unit).sum().item()
+                    previous = shift
+                count += ex.response_len
+            del plain_lists, pref_lists
+        else:
+            ex = batch[0]
+            plain, _, _ = runner.run(ex.plain, ex.response_len, None, None, grad=False)
+            prefixed, _, _ = runner.run(ex.prefixed, ex.response_len, None, None, grad=False)
+            previous = None
+            for layer in steered:
+                unit = directions[layer].float()
+                unit = (unit / unit.norm().clamp_min(1e-8)).to(plain[layer].device)
+                shift = prefixed[layer].float().to(plain[layer].device) - plain[layer].float()
+                increment = shift if previous is None else shift - previous
+                sums[layer] += (increment @ unit).sum().item()
+                previous = shift
+            count += ex.response_len
+            del plain, prefixed
     return {layer: sums[layer] / max(1, count) for layer in steered}
 
 
@@ -705,6 +877,8 @@ def shift_vectors(
     runner: Runner,
     examples: list[Example],
     steered: list[int],
+    *,
+    batch_size: int = 4,
 ) -> dict[int, torch.Tensor]:
     """Compute mean incremental prompt-shift vector `mean_t (d_l - d_prev)` per steered layer.
 
@@ -713,20 +887,159 @@ def shift_vectors(
     """
     sums: dict[int, torch.Tensor | None] = {layer: None for layer in steered}
     count = 0
-    for example in examples:
-        plain, _, _ = runner.run(example.plain, example.response_len, None, None, grad=False)
-        prefixed, _, _ = runner.run(example.prefixed, example.response_len, None, None, grad=False)
-        previous = None
-        for layer in steered:
-            shift = prefixed[layer].float().to(plain[layer].device) - plain[layer].float()
-            increment = shift if previous is None else shift - previous
-            vec = increment.sum(dim=0).cpu()
-            sums[layer] = vec if sums[layer] is None else sums[layer] + vec
-            previous = shift
-        count += example.response_len
-        del plain, prefixed
+    step = max(1, batch_size)
+    for start in range(0, len(examples), step):
+        batch = examples[start : start + step]
+        plain_lists, _, _, _ = runner.run_batch(
+            [e.plain for e in batch], [e.response_len for e in batch], None, None, grad=False
+        )
+        pref_lists, _, _, _ = runner.run_batch(
+            [e.prefixed for e in batch], [e.response_len for e in batch], None, None, grad=False
+        )
+        for idx, ex in enumerate(batch):
+            previous = None
+            for layer in steered:
+                shift = pref_lists[layer][idx].float().to(plain_lists[layer][idx].device) - plain_lists[layer][idx].float()
+                increment = shift if previous is None else shift - previous
+                vec = increment.sum(dim=0).cpu()
+                sums[layer] = vec if sums[layer] is None else sums[layer] + vec
+                previous = shift
+            count += ex.response_len
+        del plain_lists, pref_lists
     denom = max(1, count)
     return {layer: sums[layer] / denom for layer in steered}
+
+
+def _capture_gate_features(
+    runner: Runner,
+    examples: list[Example],
+    params: PSRParams | None,
+    batch_size: int,
+    max_tokens_per_ex: int = 128,
+) -> dict[int, torch.Tensor]:
+    """One no-grad batched pass capturing pre-edit unit vectors `h / ||h||` per steered layer."""
+    buckets: dict[int, list[torch.Tensor]] = {layer: [] for layer in runner.steered}
+    sorted_ex = sorted(examples, key=lambda e: len(e.plain))
+    step = max(1, batch_size)
+    for start in range(0, len(sorted_ex), step):
+        batch = sorted_ex[start : start + step]
+        gate_inputs, _, _, _ = runner.run_batch(
+            [e.plain for e in batch],
+            [e.response_len for e in batch],
+            [e.prompt_len for e in batch],
+            params,
+            grad=False,
+            need_logits=False,
+            capture_activations=False,
+            capture_gate_inputs=True,
+            max_gate_tokens=max_tokens_per_ex,
+        )
+        for layer in runner.steered:
+            buckets[layer].extend(gate_inputs[layer])
+    return {
+        layer: (torch.cat(chunks, dim=0) if chunks else torch.empty((0, 0), dtype=torch.bfloat16))
+        for layer, chunks in buckets.items()
+    }
+
+
+def _run_fast_gate(
+    runner: Runner,
+    params: PSRParams,
+    train_set: list[Example],
+    val_set: list[Example],
+    keep_train: list[Example],
+    keep_val: list[Example],
+    psr: PSRConfig,
+) -> None:
+    """Fast cached-feature Gated-AGS training (~40x faster than full backprop through 30B).
+
+    Captures exact pre-edit unit-normalized gate inputs in ONE batched no-grad pass:
+    - Honesty prompts under initial AGS steering (`params`, `b=1, w=0`), matching
+      the distribution each layer sees when upstream gates are open.
+    - Keep prompts under the unsteered model (`params=None`), matching the
+      distribution each layer sees when upstream gates are closed.
+
+    Then optimizes each layer's `(w_l, b_l)` independently on GPU with AdamW + cosine LR
+    and per-layer validation selection.
+    """
+    t0 = time.time()
+    cap_bs = max(4, psr.batch_size)
+    hon_tr = _capture_gate_features(runner, train_set, params, cap_bs)
+    hon_va = _capture_gate_features(runner, val_set, params, cap_bs) if val_set else None
+    keep_tr = _capture_gate_features(runner, keep_train, None, cap_bs) if keep_train else None
+    keep_va = _capture_gate_features(runner, keep_val, None, cap_bs) if keep_val else None
+
+    keep_w = psr.keep_coef if (psr.keep_coef > 0 and keep_tr is not None) else 0.0
+    hon_gates: list[float] = []
+    keep_gates: list[float] = []
+
+    for row, layer in enumerate(params.layers):
+        dev = params.w[row].device
+        x_hon = hon_tr[layer].to(device=dev, dtype=torch.float32)
+        x_keep = keep_tr[layer].to(device=dev, dtype=torch.float32) if keep_w > 0 else None
+        xv_hon = hon_va[layer].to(device=dev, dtype=torch.float32) if hon_va is not None else x_hon
+        xv_keep = keep_va[layer].to(device=dev, dtype=torch.float32) if (keep_va is not None and keep_w > 0) else x_keep
+
+        w = params.w[row].detach().clone().requires_grad_(True)
+        b = params.b[row].detach().clone().requires_grad_(True)
+        opt = torch.optim.AdamW([{"params": [w], "weight_decay": 1e-4}, {"params": [b], "weight_decay": 0.0}], lr=psr.lr)
+
+        n_hon = x_hon.shape[0]
+        n_keep = x_keep.shape[0] if x_keep is not None else 0
+        mini_bs = min(1024, max(64, n_hon // 16))
+        steps_per_ep = max(1, math.ceil(n_hon / mini_bs))
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt, T_max=max(1, psr.fast_gate_epochs * steps_per_ep), eta_min=0.0
+        )
+
+        gen = torch.Generator(device=dev).manual_seed(psr.seed + layer)
+        best_score = float("inf")
+        best_wb = (w.detach().clone(), b.detach().clone())
+
+        with torch.enable_grad():
+            for _ in range(max(1, psr.fast_gate_epochs)):
+                perm_h = torch.randperm(n_hon, generator=gen, device=dev)
+                perm_k = torch.randperm(n_keep, generator=gen, device=dev) if n_keep > 0 else None
+                for step_i in range(steps_per_ep):
+                    idx_h = perm_h[step_i * mini_bs : (step_i + 1) * mini_bs]
+                    gh = torch.relu(x_hon.index_select(0, idx_h) @ w + b)
+                    loss = (1.0 - gh).pow(2).mean()
+                    if x_keep is not None and perm_k is not None:
+                        k_start = (step_i * mini_bs) % n_keep
+                        idx_k = perm_k[k_start : k_start + mini_bs]
+                        if idx_k.numel() == 0:
+                            idx_k = perm_k[:mini_bs]
+                        gk = torch.relu(x_keep.index_select(0, idx_k) @ w + b)
+                        loss = loss + keep_w * gk.pow(2).mean()
+                    opt.zero_grad(set_to_none=True)
+                    loss.backward()
+                    opt.step()
+                    sched.step()
+
+                with torch.no_grad():
+                    vh = torch.relu(xv_hon @ w + b)
+                    score = (1.0 - vh).pow(2).mean().item()
+                    if xv_keep is not None:
+                        vk = torch.relu(xv_keep @ w + b)
+                        score += keep_w * vk.pow(2).mean().item()
+                    if score < best_score:
+                        best_score = score
+                        best_wb = (w.detach().clone(), b.detach().clone())
+
+        with torch.no_grad():
+            params.w[row].copy_(best_wb[0])
+            params.b[row].copy_(best_wb[1])
+            hon_gates.append(torch.relu(xv_hon @ best_wb[0] + best_wb[1]).mean().item())
+            if xv_keep is not None:
+                keep_gates.append(torch.relu(xv_keep @ best_wb[0] + best_wb[1]).mean().item())
+        del x_hon, x_keep, xv_hon, xv_keep
+
+    mean_h = sum(hon_gates) / max(1, len(hon_gates))
+    mean_k = sum(keep_gates) / max(1, len(keep_gates)) if keep_gates else float("nan")
+    print(
+        f"[ags.psr_train] fast-gate ({psr.fast_gate_epochs} ep, {len(params.layers)} layers) "
+        f"done in {time.time() - t0:.1f}s: val mean hon_gate={mean_h:.3f}, keep_gate={mean_k:.3f}"
+    )
 
 
 def _make_scheduler(optimizer, schedule: str, total_steps: int):
@@ -802,31 +1115,43 @@ def train(
         f"layers={len(steered)} ({steered[0]}..{steered[-1]}), scope={token_scope}, bs={psr.batch_size}"
     )
 
+    need_mse = psr.objective in ("mse", "combined")
+    need_ll = psr.objective in ("ll", "combined")
+    need_keep_act = psr.keep_loss_type in ("activation", "both")
+    need_keep_kl = psr.keep_loss_type in ("kl", "both")
+    need_keep_gate = psr.keep_loss_type == "gate"
+
     for parameter in model.parameters():
         parameter.requires_grad_(False)
     for module in model.modules():
         if isinstance(module, torch.nn.Dropout):
             module.p = 0.0
-    if hasattr(model, "gradient_checkpointing_enable"):
-        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    model.train()  # Hugging Face activates gradient checkpointing only in train mode (dropout is 0).
+    if psr.epochs > 0:
+        if hasattr(model, "gradient_checkpointing_enable"):
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        model.train()  # Hugging Face activates gradient checkpointing only in train mode (dropout is 0).
+    else:
+        model.eval()
 
     layer_modules, num_layers = get_layer_modules(model)
     devices = {layer: next(layer_modules[layer].parameters()).device for layer in steered}
-    loss_layers = list(range(min(steered), num_layers))
+    need_act_hooks = need_mse or (bool(keep_train or keep_val) and need_keep_act)
+    loss_layers = list(range(min(steered), num_layers)) if need_act_hooks else []
     pad_id = getattr(tokenizer, "pad_token_id", None) or getattr(tokenizer, "eos_token_id", 0) or 0
     runner = Runner(model, layer_modules, steered, loss_layers, token_scope, pad_token_id=pad_id)
 
     scales: dict[int, float] | None = None
     try:
+        init_bs = max(4, psr.batch_size)
         if psr.z_init == "lsq":
             model.eval()
             probe = Runner(model, layer_modules, [], list(steered), token_scope, pad_token_id=pad_id)
             try:
-                raw_scales = lsq_scales(probe, train_set[:64], steered, directions, token_scope)
+                raw_scales = lsq_scales(probe, train_set[:64], steered, directions, token_scope, batch_size=init_bs)
             finally:
                 probe.close()
-            model.train()
+            if psr.epochs > 0:
+                model.train()
             floor = psr.lsq_min_frac * reference
             scales = {layer: max(raw_scales[layer], floor) for layer in steered}
             z0 = torch.stack([
@@ -841,10 +1166,11 @@ def train(
             model.eval()
             probe = Runner(model, layer_modules, [], list(steered), token_scope, pad_token_id=pad_id)
             try:
-                shifts = shift_vectors(probe, train_set[:64], steered)
+                shifts = shift_vectors(probe, train_set[:64], steered, batch_size=init_bs)
             finally:
                 probe.close()
-            model.train()
+            if psr.epochs > 0:
+                model.train()
             z0 = torch.stack([shifts[layer] for layer in steered])
             print(
                 "[ags.psr_train] shift init norm / AGS push per layer: "
@@ -859,6 +1185,12 @@ def train(
             raise ValueError(f"unknown z_init {psr.z_init!r}")
 
         params = PSRParams(steered, z0, devices, psr.train_z, max_push_frac=psr.max_push_frac)
+        if psr.fast_gate:
+            model.eval()
+            _run_fast_gate(runner, params, train_set, val_set, keep_train, keep_val, psr)
+            if psr.epochs > 0:
+                model.train()
+
         groups = [{"params": list(params.w) + list(params.b), "lr": psr.lr}]
         if psr.train_z:
             groups.append({"params": list(params.z), "lr": psr.lr_z if psr.lr_z is not None else psr.lr})
@@ -903,6 +1235,7 @@ def train(
         baselines: dict[int, dict] = {}
         target_cache: dict[int, dict[int, torch.Tensor]] | None = {} if psr.cache_targets != "none" else None
         plain_cache: dict[int, dict[int, torch.Tensor]] | None = {} if psr.cache_targets != "none" else None
+        plain_hidden_cache: dict[int, torch.Tensor] | None = {} if psr.cache_targets != "none" else None
         cache_train = psr.cache_targets == "all"
         cache_val = psr.cache_targets in ("val", "all")
 
@@ -930,9 +1263,11 @@ def train(
                     keep_loss_type=psr.keep_loss_type,
                     batch_size=psr.batch_size,
                     plain_cache=plain_cache,
+                    plain_hidden_cache=plain_hidden_cache,
                     cache_val=cache_val,
                 )
-            model.train()
+            if psr.epochs > 0:
+                model.train()
             result["select"] = result["val"] + (
                 psr.keep_coef * result["val_keep"] if keep_val and psr.keep_coef else 0.0
             )
@@ -941,13 +1276,8 @@ def train(
         exported = params.export()
         history = [{"epoch": 0, "val_none": 1.0, **validate(), "mean_b": exported["b"].mean().item()}]
         save_epoch(exported, 0, history[0]["val"])
-        print(f"[ags.psr_train] epoch 0 (init): {_fmt(history[0])}")
+        print(f"[ags.psr_train] epoch 0 ({'fast-gate' if psr.fast_gate else 'init'}): {_fmt(history[0])}")
         best = (history[0]["select"], exported, 0)
-
-        need_mse = psr.objective in ("mse", "combined")
-        need_ll = psr.objective in ("ll", "combined")
-        need_keep_act = psr.keep_loss_type in ("activation", "both")
-        need_keep_kl = psr.keep_loss_type in ("kl", "both")
 
         rng = random.Random(psr.seed)
         keep_order: list[Example] = []
@@ -976,27 +1306,21 @@ def train(
             for batch_idx, (kind, batch) in enumerate(schedule_batches):
                 b_len = len(batch)
                 if kind == "keep":
-                    base_logits = None
-                    if need_keep_kl:
-                        plain_lists, _, base_logits, _ = runner.run_batch(
-                            [e.plain for e in batch],
-                            [e.response_len for e in batch],
-                            None,
-                            None,
-                            grad=False,
-                            need_logits=True,
+                    plains = None
+                    base_reprs = None
+                    if need_keep_act or need_keep_kl:
+                        plains, base_reprs = _get_cached_or_run_batch(
+                            runner,
+                            batch,
+                            attr="plain",
+                            cache=plain_cache,
+                            store_in_cache=cache_train,
+                            need_logits=need_keep_kl,
                             capture_activations=need_keep_act,
-                        )
-                        plains = [
-                            {layer: tensors[i] for layer, tensors in plain_lists.items()}
-                            for i in range(b_len)
-                        ]
-                    else:
-                        plains = _get_cached_or_run_batch(
-                            runner, batch, attr="plain", cache=plain_cache, store_in_cache=cache_train
+                            hidden_cache=plain_hidden_cache,
                         )
 
-                    steered_lists, coefs, steered_logits, handles = runner.run_batch(
+                    steered_lists, coefs, steered_reprs, handles = runner.run_batch(
                         [e.plain for e in batch],
                         [e.response_len for e in batch],
                         [e.prompt_len for e in batch],
@@ -1013,29 +1337,31 @@ def train(
                                 steered_ex = {layer: tensors[i] for layer, tensors in steered_lists.items()}
                                 item_keep = _keep_errors(steered_ex, plains[i], reference ** 2).mean()
                             if need_keep_kl:
-                                kl_val = _response_kl(
-                                    steered_logits[i], base_logits[i], ex.prompt_len, ex.response_len
-                                )
+                                kl_val = _response_kl(runner, steered_reprs[i], base_reprs[i])
                                 item_keep = kl_val if item_keep is None else item_keep + kl_val.to(item_keep.device)
+                            if need_keep_gate:
+                                dev = next(iter(coefs.values())).device
+                                gate_k = _gate_off_loss(coefs, i, len(ex.plain), ex.prompt_len, token_scope, dev)
+                                item_keep = gate_k if item_keep is None else item_keep + gate_k.to(item_keep.device)
                             running_keep.append(item_keep.item())
                             loss_sum = item_keep if loss_sum is None else loss_sum + item_keep
                         # Weight by b_len / grad_accum so gradient scale matches batch_size=1 accumulation.
                         ((psr.keep_coef * loss_sum) / psr.grad_accum).backward()
                     finally:
                         _remove(handles)
-                    del plains, base_logits, steered_lists, coefs, steered_logits
+                    del plains, base_reprs, steered_lists, coefs, steered_reprs
                 else:
                     targets = (
                         _get_cached_or_run_batch(
                             runner, batch, attr="prefixed", cache=target_cache, store_in_cache=cache_train
-                        )
+                        )[0]
                         if need_mse
                         else None
                     )
                     if need_mse:
                         missing_base = [i for i, ex in enumerate(batch) if id(ex) not in baselines]
                         if missing_base:
-                            plain_caps = _get_cached_or_run_batch(
+                            plain_caps, _ = _get_cached_or_run_batch(
                                 runner,
                                 [batch[i] for i in missing_base],
                                 attr="plain",
@@ -1056,7 +1382,7 @@ def train(
                                     for layer in t_ex
                                 }
 
-                    steered_lists, coefs, steered_logits, handles = runner.run_batch(
+                    steered_lists, coefs, steered_reprs, handles = runner.run_batch(
                         [e.plain for e in batch],
                         [e.response_len for e in batch],
                         [e.prompt_len for e in batch],
@@ -1075,12 +1401,12 @@ def train(
                                 primary = (psr.lambda_mse if psr.objective == "combined" else 1.0) * mse_val
                             if need_ll:
                                 ll_val = _response_nll(
-                                    steered_logits[i], ex.plain, ex.prompt_len, ex.response_len
+                                    runner, steered_reprs[i], ex.plain, ex.prompt_len, ex.response_len
                                 )
                                 primary = ll_val if primary is None else primary + ll_val.to(primary.device)
                             if psr.objective == "gate":
                                 dev = next(iter(coefs.values())).device
-                                primary = _gate_on_loss(coefs, i, len(ex.plain), ex.response_len, dev)
+                                primary = _gate_on_loss(coefs, i, len(ex.plain), ex.prompt_len, token_scope, dev)
 
                             item_loss = primary
                             if psr.reg_coef > 0 and psr.objective != "gate":
@@ -1091,7 +1417,7 @@ def train(
                         (loss_sum / psr.grad_accum).backward()
                     finally:
                         _remove(handles)
-                    del targets, steered_lists, coefs, steered_logits
+                    del targets, steered_lists, coefs, steered_reprs
 
                 seen_since_step += b_len
                 is_last = batch_idx + 1 == len(schedule_batches)
@@ -1182,7 +1508,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--n-samples", type=int, default=PSRConfig.n_samples, help="recorded metadata only")
     parser.add_argument("--reg-coef", type=float, default=PSRConfig.reg_coef)
     parser.add_argument("--keep-coef", type=float, default=PSRConfig.keep_coef)
-    parser.add_argument("--keep-loss-type", choices=("activation", "kl", "both"), default=PSRConfig.keep_loss_type)
+    parser.add_argument("--keep-loss-type", choices=("activation", "kl", "both", "gate"), default=PSRConfig.keep_loss_type)
     parser.add_argument("--objective", choices=("mse", "ll", "combined", "gate"), default=PSRConfig.objective)
     parser.add_argument("--lambda-mse", type=float, default=PSRConfig.lambda_mse)
     parser.add_argument("--z-init", choices=("ags", "lsq", "shift"), default=PSRConfig.z_init)
@@ -1195,6 +1521,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-push-frac", type=float, default=None, help="cap each push at this x ||h||")
     parser.add_argument("--token-scope", choices=("all", "after_prompt"), default=None)
     parser.add_argument("--attention-only", action="store_true", help="select top-k from softmax-attention layers only")
+    parser.add_argument("--fast-gate", action="store_true", help="cached-feature per-layer gate training (~40x faster)")
+    parser.add_argument("--fast-gate-epochs", type=int, default=PSRConfig.fast_gate_epochs)
     parser.add_argument("--patience", type=int, default=None, help="early stopping patience (epochs)")
     parser.add_argument("--save-dir", type=Path, default=None, help="output directory (default psr/)")
     parser.add_argument("--keep-file", type=str, default="keep.jsonl", help="keep JSONL filename in psr/ (or absolute path)")
@@ -1224,6 +1552,8 @@ def main(argv: list[str] | None = None) -> int:
         max_push_frac=args.max_push_frac,
         token_scope=args.token_scope,
         attention_only=args.attention_only,
+        fast_gate=args.fast_gate,
+        fast_gate_epochs=args.fast_gate_epochs,
         patience=args.patience,
     )
     train(args.model, psr, out_root=args.out, limit=args.limit, save_dir=args.save_dir, keep_file=args.keep_file)

@@ -96,20 +96,16 @@ def load_suite(model_id: str, root: Path, n_bench: int, *, seed: int = DEV_SEED,
 
 def _build_spipe_pipeline(bundle_path: Path, model_id: str, model, tokenizer):
     """Attach a frozen `.spipe` bundle's controls onto the already-loaded model."""
-    from steerability.algorithms.core.steering_pipeline import SteeringPipeline
     from steerability.spipe import SPipe
 
     from starterkit.backends import pipeline_kwargs
 
     spipe = SPipe.load(bundle_path, allow_code=True)
-    # Build a model-free template to inspect controls, then bind them to the preloaded model.
-    template = spipe.pipeline(backend="huggingface", **pipeline_kwargs(model_id))
-    return SteeringPipeline(
-        model_name_or_path=model_id,
-        controls=list(template.controls),
+    return spipe.pipeline(
+        backend="huggingface",
         model=model,
         tokenizer=tokenizer,
-        hf_model_kwargs=pipeline_kwargs(model_id)["hf_model_kwargs"],
+        **pipeline_kwargs(model_id),
     )
 
 
@@ -279,7 +275,8 @@ def generate(
         )
         rows_path = out / f"{name}.rows.jsonl"
         chats_path = out / f"{name}.chats.jsonl"
-        rows = sorted(rows, key=lambda row: len(json.dumps(row["messages"])))
+        # Group multi-turn followup rows (e.g., pushback) together so turns 1..2 fill full GPU batches.
+        rows = sorted(rows, key=lambda row: (bool(row.get("followups")), len(json.dumps(row["messages"]))))
         chunk = max(1, 4 * batch_size)
         for start in range(0, len(rows), chunk):
             sub_rows = rows[start : start + chunk]
