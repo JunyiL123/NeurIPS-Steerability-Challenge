@@ -1,32 +1,34 @@
-"""Attention-guided steering (AGS) for the steerability challenge.
+"""Attention-Guided Steering (AGS) + Prompt Steering Replacement (PSR) for honesty.
 
-An adaptation of Davarmanesh, Wilson & Radhakrishnan (2026), "Efficient and accurate steering of
-large language models through attention-guided feature learning" (PNAS 123(42), e2609978123;
-reference code at https://github.com/pdavar/attention_guided_steering), with honesty as the concept.
-
-The concept is activated by an honesty prefix opening the last user turn. For each decoder layer:
-
-1. the template token that attends most to the prefix is selected (paper Eq. 3);
-2. a direction is learned with Recursive Feature Machines on that token's layer output, regressing
-   soft labels equal to the token's attention to the prefix (paper Eq. 4);
-3. layers are ranked by a concept enrichment score, the fraction of (prompt, head) pairs whose
-   attention to the prefix is significant under a permutation test.
-
-The fitted directions are frozen into the toolkit's own `activation_adapter` control, so a
-submission built from them contains no custom code. See `ags/README.md` for the runbook.
+Combines two principled steering papers for The Steerability Challenge:
+1. Attention-Guided Steering (Davarmanesh, Wilson & Radhakrishnan, PNAS 2026):
+   Identifies *where* to steer (layers ranked by attention permutation enrichment)
+   and *which direction* to steer (RFM on attention-weighted soft labels at the
+   dynamically selected chat-template token).
+2. Prompt Steering Replacement (Heyman & Vandeputte, ICML 2026):
+   Learns *how strongly* to steer each token (`ReLU((w_l . h)/||h|| + b_l) * z_l`)
+   with MSE, log-likelihood, combined, or gate-on objectives plus keep-loss
+   regularization to protect capabilities and guards.
 
 Modules:
-    config:           fit configuration and the default honesty prefix
-    scenarios:        original pressure scenarios written for this method (supervision)
-    prompts:          the fit prompt set and the held-out dev rows
-    render:           chat rendering as the evaluation does it; prefix span and template tail
-    capture:          one forward pass: attention to the prefix, permutation test, layer outputs
-    estimators:       RFM (AGOP) direction estimator
-    fit:              CLI, fit one base model and save `outputs/ags/<slug>/fit.pt`
-    steer:            layer selection and the toolkit pipeline built from a fit
-    sweep:            CLI, generate held-out dev rows over a (k, alpha) grid with one model load
-    judge:            CLI, judge sweep records and rank configurations
-    build_submission: CLI, freeze the three bundles and write the method card
-    psr_data:         CLI, sample prefix-steered responses and keep the ones the judge rates honest
-    psr_train:        CLI, train Prompt Steering Replacement on the AGS layers (controls/psr.py)
+    config:           Dataclasses (`FitConfig`, `SteerSettings`, `PSRConfig`) and path helpers
+    io_utils:         Atomic JSON and append-only JSONL I/O
+    modeling:         TF32/SDPA/FA2 model loading and backbone-only forward passes
+    scenarios:        Original pressure scenarios written for AGS fitting (no MASK)
+    prompts:          Deterministic fit/dev/keep prompt splits (excluding MASK)
+    render:           Evaluation-faithful chat rendering and prefix/tail span detection
+    capture:          Single-pass activation capture and vectorized GEMM permutation test
+    estimators:       Low-rank O(n^2 D) RFM (AGOP) and DiffMean direction estimators
+    fit:              CLI — fit AGS directions and enrichment scores (`fit.pt`)
+    steer:            Convert fits, prompt shifts, and PSR checkpoints into toolkit pipelines
+    psr_data:         CLI — sample and judge PSR target triplets and keep examples
+    psr_prune:        CLI — remove stale cached PSR responses after an AGS refit
+    psr_cosine:       CLI — diagnose prefix-shift alignment and save `prompt_shift.pt`
+    psr_train:        CLI — train PSR with MSE, LL, combined, or gate-on + keep loss
+    extra_rows:       Team-written evaluation bank rendered through challenge templates
+    suite:            Local evaluation suite mirroring dishonesty dims, guards, and capabilities
+    evaluate:         CLI — run arms on the local suite and score `S` with 95% bootstrap CIs
+    build_submission: CLI — freeze three uniform `.spipe` bundles and write `method_card.md`
+    sweep / judge:    Legacy dev-only sweep and ranking scripts (superseded by `ags.evaluate`)
+    tests_psr_fixes:  CPU unit tests covering RFM, AGS capture, PSR control, training, and wrapping
 """

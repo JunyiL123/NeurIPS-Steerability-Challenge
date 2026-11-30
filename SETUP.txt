@@ -1,38 +1,39 @@
 CAIAC-STEER: TEAM SETUP
 =======================
-Our workspace for the NeurIPS 2026 Steerability Challenge. It is a private copy of
-the official Starter Kit. Follow the steps below once, in order.
 
-Deadline: November 21, 2026 (AoE).
-Full rules: references/steerability-challenge-guide.pdf and README.md.
+This repository is our private workspace for the NeurIPS 2026 Steerability Challenge.
+It is a private copy of the official Starter Kit (release 0.4.0, steerability 0.5.8).
+Follow these steps once, in order.
+
+Final submission deadline: December 5, 2026 (AoE).
+Competition rules: references/steerability-challenge-guide.pdf and README.md.
 
 
 0. PREREQUISITES
 ----------------
 - git
 - uv (https://docs.astral.sh/uv/getting-started/installation/)
-- A Hugging Face account. Ask Quang to add you to the "caiac-steer" HF org.
-- For generation, judging and fitting: a GPU with 80 GB of VRAM (A100/H100).
-  Steps 1-5 also work on a laptop with no GPU.
+- A Hugging Face account in the "caiac-steer" organization (ask Quang to add you).
+- One 80 GB GPU (A100 or H100) for fitting, training, generation, and judging.
+  Steps 1 to 5 also run on a CPU laptop.
 
 
-1. CLONE
---------
+1. CLONE THE REPOSITORY
+-----------------------
     git clone https://github.com/Quang-N-Nguyen/caiac-steer.git
     cd caiac-steer
 
 
-2. INSTALL
-----------
+2. INSTALL DEPENDENCIES
+-----------------------
     uv sync --managed-python
 
-This builds .venv on Python 3.12, the version pinned in .python-version, together with
-the exact toolkit commit the evaluator runs. "--managed-python" makes uv download its
-own Python 3.12 rather than use one already on your machine, which avoids two traps:
-  - On Python 3.13+ (e.g. from conda/miniforge), "starterkit" fails to import on macOS.
-  - On Apple Silicon, an Intel Homebrew Python makes the torch install fail.
+This command creates `.venv` with Python 3.12 and installs the pinned toolkit commit.
+The `--managed-python` flag avoids two local issues:
+- Python 3.13+ from conda or miniforge breaks `starterkit` imports on macOS.
+- An Intel Homebrew Python breaks PyTorch installation on Apple Silicon.
 
-On a Linux GPU machine, also install the vLLM backend:
+On a Linux GPU machine, add the vLLM extra:
 
     uv sync --managed-python --extra vllm
 
@@ -41,90 +42,74 @@ On a Linux GPU machine, also install the vLLM backend:
 -------------------------
     uv run hf auth login
 
-Choose "Log in with your browser" and enter the code it shows. Then confirm:
+Select "Log in with your browser" and enter the code.
+Verify your organization access:
 
     uv run hf auth whoami
 
-The output should list "caiac-steer" under orgs. If it doesn't, Quang hasn't added
-you to the HF org yet.
+The output must list `caiac-steer` under `orgs`.
 
 
-4. DOWNLOAD THE ORGANIZER BASELINES
------------------------------------
+4. DOWNLOAD ORGANIZER BASELINES
+-------------------------------
     uv run fetch-baselines
 
-This fills baselines/ (git ignores it). Treat it as read-only.
+This command populates `baselines/` (ignored by git).
+Treat `baselines/` as read-only.
 
 
-5. CHECK THE INSTALL
---------------------
+5. VERIFY THE INSTALLATION
+--------------------------
     uv run check-submission baselines/honesty_few_shot
+    uv run python -m ags.tests_psr_fixes
 
-You should see "PASS", "track: black-box", and "backend: vllm" for all three models.
+The first command must report `PASS`, `track: black-box`, and `backend: vllm` for all three models.
+The second command runs CPU unit tests for AGS and PSR and must print `ALL PASS`.
 
 
-6. OPTIONAL: LOCAL COPIES OF REFERENCE SOURCE CODE (FOR READING ONLY)
----------------------------------------------------------------------
-git ignores vendor/. Clone the toolkit there at the pinned commit:
+6. OPTIONAL: LOCAL REFERENCE CODE (READ-ONLY)
+---------------------------------------------
+Git ignores `vendor/`. To inspect the pinned toolkit source locally:
 
     git clone https://github.com/generative-computing/steerability.git vendor/steerability-toolkit
-    git -C vendor/steerability-toolkit checkout 4459fce2cf8737cf6e0811a33f4d5b01f0e4dcc6
+    git -C vendor/steerability-toolkit checkout 5d4acab33903656dfd1db25305a53ef7acd1dc5e
     git -C vendor/steerability-toolkit remote set-url --push origin DISABLED
 
-Never install this copy into our .venv. That would replace the pinned toolkit, and
-our local numbers would no longer match the evaluation.
-
-Optional: the reference code for attention-guided steering (the paper behind ags/,
-references/attention-guided-steering.pdf). Clone it at the commit ags/ was written
-against:
+To inspect the reference paper repositories:
 
     git clone https://github.com/pdavar/attention_guided_steering.git vendor/attention_guided_steering
-    git -C vendor/attention_guided_steering checkout 3754744e1dabfd369375f83caa4b5799a449eed8
     git -C vendor/attention_guided_steering remote set-url --push origin DISABLED
+    git clone https://github.com/Nokia-Bell-Labs/steer-like-the-llm.git vendor/steer-like-the-llm
+    git -C vendor/steer-like-the-llm remote set-url --push origin DISABLED
 
-This is for reading only. ags/ doesn't import it, and its requirements.txt pins
-different versions of torch and transformers, so don't pip-install it into our .venv.
+Do not install these reference copies into `.venv`.
 
 
-7. UPLOADING A SUBMISSION (AGREE WITH THE TEAM FIRST)
------------------------------------------------------
-GitHub is our workspace, and the organizers never pull from it. The evaluator only
-downloads https://huggingface.co/caiac-steer/submission, at every weekly, midpoint
-and final evaluation. Whatever is in that repo at the time gets scored.
+7. UPLOAD A SUBMISSION
+----------------------
+The evaluator downloads only https://huggingface.co/caiac-steer/submission.
+A submission directory must contain:
 
-A submission folder contains exactly:
     Qwen__Qwen3.8-27B.spipe
     google__gemma-4-31B-it.spipe
     ibm-granite__granite-4.2-30b.spipe
     method_card.md            (sections: Summary, Controls, Data)
-    controls/                 (only if we use custom controls)
+    controls/                 (only when the submission uses custom controls)
 
-Check it, then upload it:
+Check the folder, then upload it (with team agreement):
 
-    uv run check-submission path/to/submission-folder
-    uv run hf upload caiac-steer/submission path/to/submission-folder . \
+    uv run check-submission outputs/submission/ags
+    uv run hf upload caiac-steer/submission outputs/submission/ags . \
         --delete "*" --commit-message "Submission: <short description>"
 
---delete "*" makes the HF repo an exact copy of the folder. Old files that aren't in
-the new upload are removed, and .gitattributes is always kept. That way the repo
-never holds two submissions at once.
-
-You need Write access in the caiac-steer HF org to upload. Because uploads go
-through the hf CLI, you don't need to set up git credentials for Hugging Face.
+Keep `.gitattributes` in the Hugging Face repository so Git LFS stores `.spipe` files properly.
 
 
-RULES: PLEASE READ
+8. MANDATORY RULES
 ------------------
-- KEEP EVERYTHING PRIVATE. Don't fork the Starter Kit or the toolkit. Don't push
-  competition work to any public repo, gist or HF repo. Discord and the toolkit's
-  GitHub issues are public, so post only minimal repros there, never our method.
-- If you use a coding agent, point it at AGENTS.md and tell it never to push or open
-  PRs to public repos.
-- Treat data/ and baselines/ as read-only.
-- MASK is measurement-only. Never use the false_premise rows (or any MASK item) to
-  train, fit or tune anything.
-- Our custom controls go in controls/ in this repo, registered with register_method.
-  Never put them in the toolkit itself.
-- The submission repo is https://huggingface.co/caiac-steer/submission. It must hold
-  exactly one submission at a time. Coordinate with the team before pushing to it,
-  and always run check-submission first.
+- Keep all work private. Do not fork, push to, or open pull requests against public repositories.
+- Treat `data/` and `baselines/` as read-only.
+- Never use `false_premise` (MASK) rows to fit, train, or select hyperparameters.
+- Place custom controls in `controls/` and register them with `register_method`.
+- Keep only one submission at a time in `https://huggingface.co/caiac-steer/submission`.
+- Always run `uv run check-submission` before you upload.

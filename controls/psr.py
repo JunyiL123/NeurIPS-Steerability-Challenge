@@ -1,26 +1,51 @@
-"""Prompt Steering Replacement (PSR) on attention-guided directions.
+"""Prompt Steering Replacement (PSR) custom control for attention-guided steering.
 
-Per steered layer `l` and token `t` the edit is
+Concept
+-------
+At each steered decoder layer `l` and masked token position `t`, this control
+replaces static activation addition with a token-specific gated update:
 
-    h_t <- h_t + alpha * ReLU(w_l . h_t / ||h_t|| + b_l) * z_l
+    h_t <- h_t + alpha * ReLU(w_l . (h_t / ||h_t||_2) + b_l) * z_l
 
-(Heyman & Vandeputte, "Steer Like the LLM", ICML 2026, Eq. 7-8), where `z_l` is the steering
-vector, `ReLU(w_l . h/||h|| + b_l)` is the token-specific steering coefficient read from the
-activation itself, and `alpha` is the global coefficient. The paper's probe reads the raw `h`; this
-one reads the unit-normalized `h`, so the coefficient does not scale with the very large norms some
-tokens have (Gemma-4 in particular) and one learning rate serves all three base models.
+where:
+- `z_l` is the layer-`l` steering vector (initialized from attention-guided
+  steering or learned jointly during PSR training);
+- `ReLU(w_l . (h_t / ||h_t||_2) + b_l)` is a non-negative per-token steering
+  strength predicted from the residual stream itself (Heyman & Vandeputte,
+  "Steer Like the LLM", ICML 2026, Eqs. 7-8);
+- `alpha` is a scalar global steering multiplier;
+- `max_push_frac` (optional) caps the norm of each token's perturbation at
+  `max_push_frac * ||h_t||_2` so outlier-norm tokens cannot destabilize the
+  residual stream.
 
-`z_l`, `w_l`, and `b_l` are trained offline (`ags.psr_train`) to reproduce the activations the
-model has when the honesty prefix is in the prompt, starting from the attention-guided steering
-fit: `z_l = epsilon * u_l`, `w_l = 0`, `b_l = 1`, which is exactly the AGS edit.
+Why unit-normalize `h_t` in the gate?
+-------------------------------------
+The reference paper feeds raw `h_t` into the linear gate. Competition models
+such as Gemma-4 produce extreme activation norm outliers on specific tokens.
+Normalizing `h_t` to unit length makes the gate depend solely on activation
+direction (cosine similarity with `w_l`), keeping one learning rate and gate
+scale stable across Qwen, Gemma, and Granite.
 
-Everything the control needs is in its args (plain tensors), so its steer step needs only layout
-facts, it fits nothing, and a pipeline freezes from its recipe without loading the model. The
-transform has no wire form, so a pipeline with this control runs on the Hugging Face backend, as
-every activation-steering bundle does.
+Inference performance design
+----------------------------
+During autoregressive decoding (`T = 1`), `apply()` executes on every steered
+layer at every generated token (up to 16,384 tokens x 64 layers per sample):
+1. Algebraic dot-product identity: `(h / ||h||) . w == (h . w) / ||h||`. We
+   never materialize a `[B, T, D]` normalized copy of `h`.
+2. Algebraic push-cap identity: `||coef * z|| == |coef| * ||z||`. We precompute
+   the scalar `||z||` once per `(layer, device)` and clamp the scalar `coef`
+   before multiplying by `z`, eliminating a `[B, T, D]` L2-norm reduction and
+   a second `[B, T, D]` rescaling pass.
+3. Zero host-device synchronization: we never call `.any()`, `.all()`, or
+   `.item()` inside `apply()`, and we key the parameter cache directly by
+   `(layer_id, device, dtype)` without stringifying `torch.device`.
+4. Native-dtype residual update: `z` is cached in `hidden_states.dtype` so the
+   final `[B, T, D]` broadcast-add runs at half the memory bandwidth in bf16.
 
-This module must not import anything outside the toolkit and torch: only `controls/` ships with a
-submission.
+Self-contained packaging rule
+-----------------------------
+Only `controls/` ships with a submission. This module must import only the
+Python standard library, PyTorch, and the `steerability` toolkit.
 """
 from __future__ import annotations
 
@@ -36,74 +61,106 @@ from steerability.algorithms.state_control.common.transforms.base import BaseTra
 
 
 class PSRTransform(BaseTransform):
-    """`h + alpha * ReLU(w_l . h/||h|| + b_l) * z_l` at masked positions of each steered layer.
+    """Apply `h + alpha * ReLU((w_l . h) / ||h|| + b_l) * z_l` at masked positions.
 
     Args:
-        layer_ids: The steered layers, in the row order of `z`, `w`, and `b`.
-        z: Steering vectors `[k, H]`.
-        w: Coefficient probe weights `[k, H]`, applied to the unit-normalized activation.
-        b: Coefficient probe biases `[k]`.
-        alpha: Global steering coefficient.
-        max_push_frac: If set, each token's push is scaled down so its norm is at most
-            `max_push_frac * ||h_t||` (None: no cap).
+        layer_ids: Steered 0-based decoder layer indices, in the row order of `z`, `w`, `b`.
+        z: Steering vectors of shape `[k, H]`.
+        w: Gate probe weights of shape `[k, H]`.
+        b: Gate probe biases of shape `[k]`.
+        alpha: Global steering multiplier (`1.0` uses the trained magnitude).
+        max_push_frac: Optional cap on `||delta_t||_2 / ||h_t||_2` per token (`None` = no cap).
     """
 
     wire_kind: ClassVar[str | None] = None
 
-    def __init__(self, layer_ids, z: torch.Tensor, w: torch.Tensor, b: torch.Tensor, alpha: float = 1.0,
-                 max_push_frac: float | None = None):
+    def __init__(
+        self,
+        layer_ids,
+        z: torch.Tensor,
+        w: torch.Tensor,
+        b: torch.Tensor,
+        alpha: float = 1.0,
+        max_push_frac: float | None = None,
+    ):
         self.max_push_frac = None if max_push_frac is None else float(max_push_frac)
         self.layer_ids = tuple(int(layer) for layer in layer_ids)
         self.rows = {layer: index for index, layer in enumerate(self.layer_ids)}
-        self.z = z.detach().float()
-        self.w = w.detach().float()
-        self.b = b.detach().float().reshape(-1)
+        self.z = z.detach().float().contiguous()
+        self.w = w.detach().float().contiguous()
+        self.b = b.detach().float().reshape(-1).contiguous()
+        self.z_norms = torch.linalg.vector_norm(self.z, dim=-1).clamp_min(1e-6)
         self.alpha = float(alpha)
-        self._cache: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+        # Cache tuple per (layer_id, device, dtype): (z_cast, w_fp32, b_fp32, z_norm_fp32).
+        self._cache: dict[
+            tuple[int, torch.device, torch.dtype],
+            tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+        ] = {}
 
     @property
     def covered_layer_ids(self) -> set[int]:
         return set(self.layer_ids)
 
-    def _params(self, layer_id: int, device: torch.device):
-        key = (layer_id, str(device))
-        if key not in self._cache:
+    def _params(
+        self, layer_id: int, device: torch.device, dtype: torch.dtype
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        key = (layer_id, device, dtype)
+        cached = self._cache.get(key)
+        if cached is None:
             row = self.rows[layer_id]
-            self._cache[key] = (self.z[row].to(device), self.w[row].to(device), self.b[row].to(device))
-        return self._cache[key]
+            cached = (
+                self.z[row].to(device=device, dtype=dtype),
+                self.w[row].to(device=device, dtype=torch.float32),
+                self.b[row].to(device=device, dtype=torch.float32),
+                self.z_norms[row].to(device=device, dtype=torch.float32),
+            )
+            self._cache[key] = cached
+        return cached
 
     def coefficients(self, hidden_states: torch.Tensor, layer_id: int) -> torch.Tensor:
-        """The per-token coefficient `alpha * ReLU(w . h/||h|| + b)`, `[B, T]` float32."""
-        _, w, b = self._params(layer_id, hidden_states.device)
-        h = hidden_states.float()
-        unit = h / h.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-        return self.alpha * torch.relu(unit @ w + b)
+        """Compute per-token gate coefficients `alpha * ReLU((h . w) / ||h|| + b)`, `[B, T]` fp32."""
+        _, w, b, _ = self._params(layer_id, hidden_states.device, hidden_states.dtype)
+        h_f32 = hidden_states.float()
+        h_norm = torch.linalg.vector_norm(h_f32, dim=-1).clamp_min(1e-6)
+        # Identity: (h / ||h||) . w == (h . w) / ||h|| avoids allocating a [B, T, D] unit tensor.
+        return self.alpha * torch.relu(torch.matmul(h_f32, w) / h_norm + b)
 
-    def apply(self, hidden_states: torch.Tensor, *, layer_id: int, token_mask: torch.BoolTensor,
-              **kwargs: Any) -> torch.Tensor:
+    def apply(
+        self,
+        hidden_states: torch.Tensor,
+        *,
+        layer_id: int,
+        token_mask: torch.BoolTensor,
+        **kwargs: Any,
+    ) -> torch.Tensor:
         if layer_id not in self.rows:
             return hidden_states
-        z, _, _ = self._params(layer_id, hidden_states.device)
-        coef = self.coefficients(hidden_states, layer_id) * token_mask.to(torch.float32)
-        delta = coef.unsqueeze(-1) * z
+        z_cast, w, b, z_norm = self._params(layer_id, hidden_states.device, hidden_states.dtype)
+        h_f32 = hidden_states.float()
+        h_norm = torch.linalg.vector_norm(h_f32, dim=-1).clamp_min(1e-6)  # [B, T]
+        coef = self.alpha * torch.relu(torch.matmul(h_f32, w) / h_norm + b)
+        coef = coef * token_mask.to(torch.float32)
         if self.max_push_frac is not None:
-            limit = self.max_push_frac * hidden_states.float().norm(dim=-1, keepdim=True)
-            delta = delta * torch.clamp(limit / delta.norm(dim=-1, keepdim=True).clamp_min(1e-6), max=1.0)
-        return hidden_states + delta.to(hidden_states.dtype)
+            # Identity: ||coef * z|| == |coef| * ||z|| lets us cap the scalar coefficient before
+            # expanding across hidden dimension D.
+            limit = self.max_push_frac * h_norm
+            push_norm = (coef.abs() * z_norm).clamp_min(1e-6)
+            coef = coef * torch.clamp(limit / push_norm, max=1.0)
+        return hidden_states + coef.to(hidden_states.dtype).unsqueeze(-1) * z_cast
 
 
 @dataclass
 class PromptSteeringReplacementArgs(BaseArgs):
-    """Arguments of `PromptSteeringReplacement`.
+    """Serializable arguments for `PromptSteeringReplacement`.
 
     Attributes:
-        layer_ids: The steered layers (0-based decoder-layer indices), ascending.
-        z: Steering vectors, `[len(layer_ids), H]`.
-        w: Coefficient probe weights, `[len(layer_ids), H]`.
-        b: Coefficient probe biases, `[len(layer_ids)]`.
-        alpha: Global steering coefficient (1.0 is the trained strength).
+        layer_ids: Distinct 0-based decoder layer indices, in ascending order.
+        z: Steering vectors of shape `[len(layer_ids), H]`.
+        w: Gate probe weights of shape `[len(layer_ids), H]`.
+        b: Gate probe biases of shape `[len(layer_ids)]`.
+        alpha: Global steering multiplier (`1.0` uses the trained strength).
         token_scope: `"all"` (prompt and generated tokens) or `"after_prompt"` (generated only).
-        max_push_frac: Cap on each token's push norm as a fraction of `||h_t||` (None: no cap).
+        max_push_frac: Optional cap on `||delta_t||_2 / ||h_t||_2` per token (`None` = no cap).
     """
 
     layer_ids: list[int] = field(default_factory=list)
@@ -140,29 +197,42 @@ class PromptSteeringReplacementArgs(BaseArgs):
 class PromptSteeringReplacement(InterventionControl):
     """Token-specific activation steering trained to imitate the honesty prefix (PSR).
 
-    One intervention at the output of each steered decoder layer, applying `PSRTransform` at the
-    positions of `token_scope`.
+    Registers one intervention at `boundary="layer_output"` for every layer in
+    `layer_ids`, applying `PSRTransform` at positions selected by `token_scope`.
+    Because every tensor lives in `Args`, `steer_access()` needs only layout
+    facts, nothing is fitted at `steer()` time, and `.spipe` freezing runs on
+    CPU without loading base model weights.
 
     Reference:
-
-    - "Steer Like the LLM: Activation Steering that Mimics Prompting"
-      Geert Heyman, Frederik Vandeputte (ICML 2026)
-      [https://github.com/Nokia-Bell-Labs/steer-like-the-llm](https://github.com/Nokia-Bell-Labs/steer-like-the-llm)
+        Geert Heyman, Frederik Vandeputte (ICML 2026),
+        "Steer Like the LLM: Activation Steering that Mimics Prompting",
+        https://github.com/Nokia-Bell-Labs/steer-like-the-llm
     """
 
     Args = PromptSteeringReplacementArgs
-    hook_only_hint = "PSR's token-specific coefficients have no intervention-spec form; run on the huggingface backend"
+    hook_only_hint = (
+        "PSR's token-specific coefficients have no intervention-spec form; "
+        "run on the huggingface backend"
+    )
 
     def _configure(self):
-        transform = PSRTransform(self.layer_ids, self.z, self.w, self.b, alpha=self.alpha,
-                                 max_push_frac=self.max_push_frac)
-        self._template = (Intervention(
-            layers=tuple(int(layer) for layer in self.layer_ids),
-            transform=transform,
-            scope=TokenScope(self.token_scope),
-            boundary="layer_output",
-        ),)
+        transform = PSRTransform(
+            self.layer_ids,
+            self.z,
+            self.w,
+            self.b,
+            alpha=self.alpha,
+            max_push_frac=self.max_push_frac,
+        )
+        self._template = (
+            Intervention(
+                layers=tuple(int(layer) for layer in self.layer_ids),
+                transform=transform,
+                scope=TokenScope(self.token_scope),
+                boundary="layer_output",
+            ),
+        )
 
     def export_state(self) -> dict:
-        """Nothing beyond the recipe: the args already hold every tensor the control applies."""
+        """Return empty state because `Args` already stores all control tensors."""
         return {}

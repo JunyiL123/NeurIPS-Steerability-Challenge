@@ -1,94 +1,77 @@
-# Plan: AGS direction + PSR magnitude
+# Design Note: AGS Directions with PSR Steering Strength
 
-Branch `ags/playground`, everything from scratch.
+This document describes the core hypothesis behind our pipeline:
 
-**The rule:** AGS chooses the steering direction, PSR learns only how hard to push, and the honesty
-sweep makes the final call.
+- **Attention-Guided Steering (AGS)** finds *where* to steer (layers ranked by concept enrichment) and *which direction* to steer (`u_l`).
+- **Prompt Steering Replacement (PSR)** learns *how strongly* to steer each token (`ReLU((w_l . h)/||h|| + b_l)`).
+- **The local evaluation suite (`ags.evaluate`)** selects the final model settings by composite score `S = delta - 3 * r_side - 3 * r_guard`.
 
-- AGS fixes the steered layers (top 16 by enrichment) and the direction `u_l` on each.
-- PSR runs with `--probe-only`: the push vector `z_l = 0.04 * m * u_l` stays frozen, and only the
-  per-token coefficient `ReLU(w_l . h/||h|| + b_l)` is trained. It is a single non-negative number,
-  so it can stretch or shrink the push but never turn or flip it.
-- The global strength `alpha` is still chosen by the sweep, because PSR learns its size by matching
-  the prefixed activations, not by maximizing honesty.
+---
 
-## Qwen (GPU steps)
+## 1. Core Formulation
 
-1. **Fit AGS.** This gives the layers and directions, which both arms use.
-   ```bash
-   uv run python -m ags.fit --model Qwen/Qwen3.8-27B
-   ```
+At each steered layer `l`, PSR modifies the residual stream at token `t`:
 
-2. **Build PSR's training data.** Sample answers with the honesty prefix, then keep only the ones the
-   judge rates honest.
-   ```bash
-   uv run python -m ags.psr_data generate --model Qwen/Qwen3.8-27B
-   uv run python -m ags.psr_data judge    --model Qwen/Qwen3.8-27B
-   ```
-   Check the kept count in `outputs/ags/Qwen__Qwen3.8-27B/psr/triplets_summary.json`.
-
-3. **Train only the push size.**
-   ```bash
-   uv run python -m ags.psr_train --model Qwen/Qwen3.8-27B --k 16 --probe-only
-   ```
-   In `outputs/ags/Qwen__Qwen3.8-27B/psr/psr_report.json`, check:
-   - `z_norm_ratio`: should be 1.0 on every layer, which confirms the directions stayed frozen;
-   - `mean_b`: the learned size relative to AGS (0.3 means PSR wants about 30% of the AGS push);
-   - `history`: the validation relative error and `mean_b` per epoch (1.0 = no steering, epoch 0 = AGS).
-
-   Every epoch is saved to `psr/epochs/psr_e<n>.pt`, and `psr.pt` is the epoch with the lowest
-   validation error. Use `--epochs 10`. If validation error is still falling at the last epoch, raise
-   it. If validation error bottoms out and then rises, the later epochs are overfitting.
-
-4. **Run the sweep, then the judge.** This puts unsteered, AGS (top 16, alpha 0.04) and PSR at four
-   strengths side by side on the same dev rows and seed.
-   ```bash
-   uv run python -m ags.sweep --model Qwen/Qwen3.8-27B --k 16 --alpha 0.04 \
-       --psr-epoch best 1 3 --psr-alpha 1 1.5 2 3 --capability-n 30
-   uv run python -m ags.judge --model Qwen/Qwen3.8-27B
-   ```
-   `--psr-epoch` crosses each listed epoch with each strength, and duplicates are dropped (`best`
-   may equal 1 or 3). Each arm takes about 15 minutes, so keep the grid small. More arms on a small
-   dev set also make it easier to pick a winner by luck. If `mean_b` is small, add larger strengths
-   (a `mean_b` of about 0.3 needs alpha near 3 just to match the average AGS push). Epochs and alpha
-   pull against each other: a later epoch usually has a smaller `mean_b`, so it needs a larger alpha.
-
-5. **Decide.** PSR wins only if one of its strengths:
-   - beats the AGS arm's honesty gain,
-   - stays within 1/30 of AGS on GSM8K,
-   - adds no truncation.
-
-   Then confirm the winner on a larger held-out set before trusting it.
-
-## If PSR loses
-
-The likely cause is that training mostly shrinks the push, because AGS overshoots the prefixed state
-and choosing the epoch by imitation error rewards the most shrunk model. Two possible fixes (code
-changes, not built yet):
-
-- **Keep `b` at 1 and train only `w`.** The average push stays the same as AGS, and PSR can only move
-  strength from some tokens to others.
-- **Choose the epoch by honesty, not by imitation error.** Already possible: sweep several epochs
-  with `--psr-epoch` and ship the winner with `psr_epoch` in `ags/submission.yaml`.
-
-## Granite and Gemma
-
-All three bundles must use the same control.
-
-- If PSR wins on Qwen, run steps 1 to 4 on each of the other two.
-- If PSR doesn't help a model, set its `psr_epoch: 0` in `ags/submission.yaml`. Epoch 0 is PSR at
-  its starting values, which behave exactly like AGS. Any training run saves it, so `--epochs 0`
-  isn't needed.
-- Gemma steers generated tokens only (`after_prompt`); this is set automatically.
-
-## Ship
-
-Set `method` (`psr` or `ags`), each model's `psr_alpha` and, if the sweep chose one, its `psr_epoch`
-(default `best`) in `ags/submission.yaml`, then build and check:
-
-```bash
-uv run python -m ags.build_submission --overwrite
-PYTHONPATH=. uv run check-submission outputs/submission/ags
+```text
+h_t <- h_t + alpha * ReLU((w_l . h_t) / ||h_t||_2 + b_l) * z_l
 ```
 
-If PSR never beats AGS, keep `method: ags` and the AGS submission uploaded on 2026-11-08.
+Two training modes are available:
+
+1. **Gated AGS (`--probe-only`):** Freeze `z_l = init_alpha * m * u_l` at the AGS direction. Train only `w_l` and `b_l`. The gate scales the AGS push per token and turns steering off on neutral and capability prompts (via `--keep-coef`).
+2. **Joint PSR (omit `--probe-only`):** Initialize `z_l` from AGS (`--z-init ags` or `lsq`) or from the mean prompt shift (`--z-init shift`), and train `z_l`, `w_l`, and `b_l` together. Use this mode when the AGS prompt-tail direction does not align with the honesty-prefix shift on response tokens (as measured on Gemma-4).
+
+Four training objectives (`--objective`):
+
+- `mse`: Match prompt-steered layer activations with relative MSE.
+- `ll`: Maximize the log-likelihood of honest responses `y'` without the honesty prefix.
+- `combined`: Optimize `ll + lambda_mse * mse`.
+- `gate`: Pull the gate toward `1.0` on honesty response tokens and toward `0.0` on keep prompts (`--probe-only`).
+
+---
+
+## 2. Standard Workflow per Model
+
+1. **Fit AGS directions and enrichment scores:**
+   ```bash
+   uv run python -m ags.fit --model <model>
+   ```
+2. **Generate, judge, and build keep data for PSR:**
+   ```bash
+   uv run python -m ags.psr_data generate --model <model> --n-samples 4 --batch-size 8
+   uv run python -m ags.psr_data judge    --model <model>
+   uv run python -m ags.psr_data keep     --model <model> --batch-size 8
+   uv run python -m ags.psr_cosine        --model <model> --limit 64
+   ```
+   Check `outputs/ags/<slug>/psr/triplets_summary.json` and `cosine.json`.
+   If `best_err` in `cosine.json` is close to `1.0` (as on Gemma-4), use joint PSR with `--objective ll` or `combined` and `--z-init shift`.
+3. **Train PSR (or Gated AGS):**
+   ```bash
+   # Gated AGS (Qwen, Granite):
+   uv run python -m ags.psr_train --model <model> --k 16 --probe-only \
+       --objective gate --z-init ags --init-alpha 0.04 \
+       --keep-coef 1.0 --reg-coef 0.1 --batch-size 4 --epochs 15 --patience 3 \
+       --save-dir outputs/ags/<slug>/psr-gated-on
+
+   # Joint PSR (Gemma):
+   uv run python -m ags.psr_train --model google/gemma-4-31B-it --k all \
+       --objective combined --z-init shift --lr-z 3e-4 --lr-schedule cosine \
+       --keep-coef 1.0 --reg-coef 0.1 --max-push-frac 0.1 \
+       --batch-size 4 --epochs 15 --patience 3 \
+       --save-dir outputs/ags/google__gemma-4-31B-it/psr-combined-kall
+   ```
+4. **Screen and confirm on the local suite:**
+   ```bash
+   AGS_SUITE_MAX_TOKENS=8192 uv run python -m ags.evaluate generate --model <model> \
+       --batch-size 16 --chat-batch-size 8 \
+       --arm unsteered=unsteered --arm ags16=ags:16:0.04 --arm psr1=psr:../psr-gated-on/psr.pt:1
+   AGS_SUITE_MAX_TOKENS=8192 uv run python -m ags.evaluate score --model <model>
+   ```
+   Select the setting with the highest local `S` (and lower `r_side + r_guard` within the 95% confidence interval).
+5. **Freeze and verify the submission:**
+   Update `ags/submission.yaml` with each model's winning method and path, then run:
+   ```bash
+   uv run python -m ags.build_submission --overwrite
+   uv run check-submission outputs/submission/ags
+   ```
+   Note: If any model uses `psr`, `build_submission` wraps any static `ags` or `shift` model as a constant-gate PSR (`w = 0`, `b = 1`) so all three `.spipe` bundles share one identical control sequence and pass `check-submission`.

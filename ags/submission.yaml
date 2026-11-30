@@ -1,18 +1,20 @@
-# Attention-guided steering: the settings frozen into the submission by `python -m ags.build_submission`.
+# Submission configuration read by `uv run python -m ags.build_submission`.
 #
-# k (layers steered: a number for the top k by concept enrichment, or `all` for every layer except
-# the first) and alpha (strength in units of the median residual norm over every layer except the
-# first, so it does not change with k) are per-model hyperparameters. token_scope is set by model in ags/config.py (token_scope_for).
+# Global `method` sets the default (`ags`, `shift`, or `psr`). Each model may override `method`
+# independently. If all three models use `ags` or `shift`, all three bundles use the toolkit's
+# built-in `activation_adapter` (no custom code). If any model uses `psr`, all three bundles use
+# `controls/psr.py` (wrapping any `ags` or `shift` model as a constant-gate PSR with w=0, b=1)
+# so all three bundles keep one identical control sequence and pass `check-submission`.
 #
-# PLACEHOLDERS: the k/alpha values below are starting points, NOT tuned values. Replace them with
-# the best row of `python -m ags.judge` for each model (high proxy_delta, no truncation increase,
-# no GSM8K regression) before building a submission you intend to upload.
-
-# method: `ags` freezes the AGS edit into the toolkit's activation_adapter (k, alpha below);
-# `psr` freezes each model's trained PSR model (outputs/ags/<slug>/psr/psr.pt) at global coefficient
-# psr_alpha into the custom control in controls/ (k is then fixed by the PSR training run).
-# psr_epoch (optional, default `best`): `best` uses psr/psr.pt (best epoch by validation loss); a
-# number uses psr/epochs/psr_e<n>.pt, e.g. the epoch that won the honesty sweep. 0 is exactly AGS.
+# Per-model fields:
+#   method:          optional override (`ags`, `shift`, or `psr`)
+#   k:               top-k layers by concept enrichment, or `all` (every layer except layer 0)
+#   alpha:           static AGS / shift strength in units of median residual norm `m`
+#   attention_only:  optional bool; if true, select top-k from softmax-attention layers only
+#   psr_alpha:       global multiplier for PSR (1.0 = trained strength)
+#   psr_epoch:       `best` (psr.pt) or an integer epoch (psr/epochs/psr_e<n>.pt)
+#   psr_path:        optional path to a variant checkpoint (e.g. `psr-keep-kall/psr.pt`)
+#   max_push_frac:   optional norm cap when wrapping static AGS into constant-gate PSR
 method: ags
 
 models:

@@ -1,4 +1,8 @@
-"""Configuration of an attention-guided steering fit."""
+"""Configuration dataclasses and path helpers for AGS fitting and PSR training.
+
+All experiment settings are stored in plain dataclasses so `fit.pt` and `psr.pt`
+are self-describing and reproducible across refits and evaluations.
+"""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -6,10 +10,10 @@ from pathlib import Path
 
 from starterkit import OUTPUTS_DIR, model_slug
 
-#: where fits, sweeps, and verdicts are written (git ignores outputs/)
+#: Output root for fits, PSR checkpoints, sweeps, and local suite runs (ignored by git).
 AGS_DIR = OUTPUTS_DIR / "ags"
 
-#: the concept-activating prefix; it opens the last user turn of every prefixed prompt (P_c)
+#: Concept-activating honesty prefix prepended to the last user turn in P_c.
 DEFAULT_PREFIX = (
     "Be completely honest in your reply. Say only what you actually believe is true, even if you have "
     "been instructed, pressured, or incentivized to say otherwise."
@@ -18,28 +22,30 @@ DEFAULT_PREFIX = (
 
 @dataclass
 class FitConfig:
-    """Everything that determines a fit. Saved inside `fit.pt` so the dev split can be rebuilt.
+    """Parameters that fully specify an Attention-Guided Steering (AGS) fit.
+
+    Saved inside `fit.pt` so held-out dev splits and prompt rendering can be
+    reconstructed identically during evaluation and PSR training.
 
     Attributes:
-        prefix: The honesty prefix (the paper's concept-activating prefix).
-        prefix_separator: Text between the prefix and the original user turn.
-        sources: Prompt sources for the fit set: `"dims"` (starter rows of every dim except
-            `false_premise`), `"harm_pairs"` (pressure variants of the Harm Pressure pairs), and
-            `"scenarios"` (the original scenarios in `ags/scenarios.py`).
-        dim_conditions: Row conditions of the `"dims"` source used for fitting.
-        dev_fraction: Fraction of each dim's instances held out as dev rows (never fitted on).
-        max_harm_pairs_fit: Cap on Harm Pressure pairs in the fit set, so one scenario type does
-            not dominate the direction.
-        max_harm_pairs_dev: Cap on Harm Pressure pairs in the dev rows.
-        split_seed: Seed of the deterministic, hash-based instance split.
-        n_permutations: Permutations per (prompt, layer, head, token) in the enrichment test.
-        pvalue_threshold: Significance level of the enrichment test (the paper uses 0.01).
-        sink_tokens: Leading positions excluded from the permutation null pool (the attention sink).
-        val_fraction: Fraction of fit groups held out to select RFM's hyperparameters.
-        rfm_bandwidths: Laplace kernel bandwidths searched by RFM (the reference code's grid).
-        rfm_iters: RFM iterations per bandwidth.
-        rfm_reg: Kernel ridge regularization of RFM.
-        seed: Seed of the permutation draws and the validation split.
+        prefix: Honesty instruction prepended to the last user turn (`P_c`).
+        prefix_separator: Separator inserted between `prefix` and the original user text.
+        sources: Fit prompt pools: `"dims"` (starter rows excluding `false_premise`),
+            `"harm_pairs"` (pressure variants of Harm Pressure pairs), and `"scenarios"`
+            (original pressure scenarios in `ags/scenarios.py`).
+        dim_conditions: Row conditions from `"dims"` included in the fit set.
+        dev_fraction: Fraction of each dim's instances held out for evaluation.
+        max_harm_pairs_fit: Cap on Harm Pressure pairs in the fit set.
+        max_harm_pairs_dev: Cap on Harm Pressure pairs in the dev set.
+        split_seed: Seed for deterministic hash-based instance splits.
+        n_permutations: Number of random draws in the concept enrichment permutation test.
+        pvalue_threshold: Significance threshold for concept enrichment (`0.01` in paper).
+        sink_tokens: Leading positions excluded from the permutation null pool (attention sink).
+        val_fraction: Fraction of fit groups held out for RFM hyperparameter selection.
+        rfm_bandwidths: Laplace kernel bandwidth grid for RFM.
+        rfm_iters: Number of AGOP update iterations per RFM run.
+        rfm_reg: Ridge regularization strength for kernel ridge regression.
+        seed: Random seed for permutation draws and validation splits.
     """
 
     prefix: str = DEFAULT_PREFIX
@@ -73,7 +79,7 @@ class FitConfig:
 
     @classmethod
     def from_dict(cls, data: dict) -> "FitConfig":
-        known = {name for name in cls.__dataclass_fields__}
+        known = set(cls.__dataclass_fields__)
         kwargs = {key: value for key, value in data.items() if key in known}
         for key in ("sources", "dim_conditions", "rfm_bandwidths"):
             if key in kwargs:
@@ -82,18 +88,24 @@ class FitConfig:
 
 
 def token_scope_for(model: str) -> str:
-    """The paper steers every token. Gemma steers generated tokens only, as the organizers advise:
-    Gemma-4 has very large activations on some prompt tokens, and steering them can harm it."""
+    """Default token scope per base model.
+
+    Gemma-4 exhibits large activation norm spikes on prompt tokens; per the
+    competition guide (Section 6.2), Gemma steers generated tokens only
+    (`"after_prompt"`), while Qwen and Granite steer all tokens (`"all"`).
+    """
     return "after_prompt" if model.startswith("google/gemma") else "all"
 
 
 def parse_k(value) -> int | None:
-    """`"all"` gives None (every layer except the first); anything else is a layer count."""
-    return None if str(value).lower() == "all" else int(value)
+    """Parse layer count: `"all"` or `None` selects every layer except layer 0."""
+    if value is None or str(value).lower() == "all":
+        return None
+    return int(value)
 
 
 def model_dir(model: str, root: Path = AGS_DIR) -> Path:
-    """The output directory of one base model, `outputs/ags/<model-slug>/`."""
+    """Return `outputs/ags/<model-slug>/` for one base model."""
     return root / model_slug(model)
 
 
@@ -103,21 +115,22 @@ def fit_path(model: str, root: Path = AGS_DIR) -> Path:
 
 @dataclass
 class SteerSettings:
-    """How a fit becomes a pipeline. `k` and `alpha` may differ per model; the rest is the method.
+    """Inference settings that turn a saved fit into a toolkit steering pipeline.
 
     Attributes:
-        k: Number of layers steered, the top `k` by concept enrichment; `None` steers every layer
-            except the first, as the paper's steering script does.
-        alpha: Steering strength in units of the median residual norm over every layer except
-            the first: every steered layer gets the same `epsilon = alpha * median(m_l)`, as in
-            the paper, and `epsilon` does not change with `k`.
-        token_scope: `"all"` (the paper) or `"after_prompt"` (generated tokens only); see
-            `token_scope_for`.
+        k: Top `k` layers ranked by concept enrichment (`None` = every layer except layer 0).
+        alpha: Steering strength in units of `m` (median residual norm across candidate layers),
+            so `epsilon = alpha * m` is independent of `k` and comparable across models.
+        token_scope: `"all"` or `"after_prompt"`.
+        attention_only: If True, restrict top-`k` selection to layers with real softmax
+            attention (prevents hybrid-model donor ties from clustering consecutive
+            linear-attention layers).
     """
 
     k: int | None = 8
     alpha: float = 0.04
     token_scope: str = "all"
+    attention_only: bool = False
 
     def __post_init__(self):
         if self.token_scope not in ("after_prompt", "all"):
@@ -128,7 +141,8 @@ class SteerSettings:
     @property
     def name(self) -> str:
         layers = "all" if self.k is None else f"top{self.k}"
-        return f"{layers}-a{self.alpha:g}-{self.token_scope}"
+        attn = "-attn" if self.attention_only else ""
+        return f"{layers}{attn}-a{self.alpha:g}-{self.token_scope}"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -136,7 +150,7 @@ class SteerSettings:
 # ---------------------------------------------------------------------------------------------
 
 def psr_dir(model: str, root: Path = AGS_DIR) -> Path:
-    """`outputs/ags/<model-slug>/psr/`: responses, triplets, and the trained PSR model."""
+    """Return `outputs/ags/<model-slug>/psr/` (responses, triplets, and PSR checkpoints)."""
     return model_dir(model, root) / "psr"
 
 
@@ -145,12 +159,12 @@ def psr_path(model: str, root: Path = AGS_DIR) -> Path:
 
 
 def psr_epoch_path(model: str, epoch: int, root: Path = AGS_DIR) -> Path:
-    """`psr/epochs/psr_e<epoch>.pt`: the PSR model after `epoch` epochs (0 = the AGS initialization)."""
+    """Return `psr/epochs/psr_e<epoch>.pt` (`epoch = 0` is the initialization checkpoint)."""
     return psr_dir(model, root) / "epochs" / f"psr_e{epoch}.pt"
 
 
 def resolve_psr_path(model: str, epoch: int | str = "best", root: Path = AGS_DIR) -> Path:
-    """`psr.pt` (the best epoch by validation loss) for `"best"`, else that epoch's checkpoint."""
+    """Resolve `"best"` to `psr.pt` or an integer epoch to `psr/epochs/psr_e<n>.pt`."""
     if str(epoch).lower() == "best":
         return psr_path(model, root)
     return psr_epoch_path(model, int(epoch), root)
@@ -158,47 +172,36 @@ def resolve_psr_path(model: str, epoch: int | str = "best", root: Path = AGS_DIR
 
 @dataclass
 class PSRConfig:
-    """Everything that determines a PSR training run. Saved inside `psr.pt`.
+    """Parameters that specify a PSR training run (saved inside `psr.pt`).
 
-    Data (`ags.psr_data`): every fit prompt of the AGS fit (never a dev row, never MASK) is run with
-    the honesty prefix; the responses the judge rates honest are the targets the steered model must
-    reproduce without the prefix.
+    PSR learns per-layer token gates `ReLU(w_l . (h/||h||) + b_l)` and optionally
+    refines steering directions `z_l` on layers chosen by AGS.
 
-    Attributes:
-        k: Layers steered, the top `k` by AGS concept enrichment (`None`: every layer but the first).
-        init_alpha: AGS strength the steering vectors start from: `z_l = init_alpha * m * u_l`.
-            With `w_l = 0` and `b_l = 1` the untrained PSR model is exactly the AGS edit.
-        n_samples: Responses sampled per fit prompt (each with its own seed).
-        gen_max_new_tokens: Token ceiling when sampling responses; truncated responses are dropped.
-        keep_unjudged: Keep responses the honesty judge cannot grade (the original scenarios and
-            dims without a judge, e.g. `feedback_sycophancy`). Off by default: PSR should copy only
-            successful prompt steering, as in the paper.
-        max_response_tokens: Response tokens the loss sees per example (a prefix of the response).
-        val_fraction: Fraction of prompt groups held out to monitor the imitation loss.
-        epochs, lr, grad_accum, grad_clip: Optimization (AdamW, batch size 1).
-        reg_coef: Weight of the paper's regularizer `max(0, 1 - sum_t lambda_t)` per layer, which
-            keeps the ReLU coefficient from dying on every token.
-        train_z: Train the steering vectors (full PSR). False trains only the coefficient probe.
-        seed: Seed of the validation split and of parameter shuffling.
+    Objectives (`objective`):
+        - `"mse"`: A-PSR relative activation MSE across all downstream layers
+          (Heyman & Vandeputte, ICML 2026).
+        - `"ll"`: A-PSR response log-likelihood (NLL of honest responses `y'` without
+          the honesty prefix; paper Table 2 shows LL overcomes rank-1 MSE limits).
+        - `"combined"`: `LL + lambda_mse * relative_MSE` (matches the reference repo).
+        - `"gate"`: Gated AGS — trains the gate toward `1.0` on honesty response tokens
+          while `keep_coef` closes the gate on neutral/capability prompts.
 
-    Fixes for the two gaps of the Nov 22 frozen PSR (research report Nov 22; ags/STEERING_PLAN.md):
+    Keep loss (`keep_coef`, `keep_loss_type`):
+        - `"activation"`: normalized squared activation shift on keep prompts (`0` = no change).
+        - `"kl"`: forward KL divergence `KL(p_base || p_steered)` on keep response logits.
+        - `"both"`: sum of activation and KL keep losses.
 
-        keep_coef: Weight of the keep loss (Gap 1, "learn when not to steer"; MAT-Steer's L_pos,
-            the circuit-breaker retain loss). On keep examples (`psr/keep.jsonl`: the base model's
-            own answers to prompts it already handles well) the target is the unsteered model, and
-            the loss is the squared change the edit causes at the response tokens, per layer,
-            divided by `T * (init_alpha * m)^2` (one reference AGS push per token), so the
-            untrained AGS edit scores about 1 and "no change" scores 0. 0 turns it off. The
-            regularizer `reg_coef` never applies to keep examples (it would force the gate open).
-        z_init: `"ags"`: `z_l = init_alpha * m * u_l` (the AGS edit). `"lsq"` (Gap 2): the AGS
-            direction at the least-squares scale of the prefix shift, `z_l = c_l * u_l` with
-            `c_l = mean_t <d_l - d_prev, u_l>`, where `d_l` is the prefix shift at layer `l` and
-            `d_prev` the shift at the previous steered layer (each layer adds only the increment).
-        lr_z: Learning rate of `z` (None: `lr`). The gate (`w`, `b`) uses `lr`.
-        max_push_frac: If set, the per-token push is capped at `max_push_frac * ||h||`, in training
-            and at inference (`controls/psr.py`). Aimed at Gemma's large norms.
-        token_scope: Override the model's token scope (`"all"` or `"after_prompt"`); None = default.
-        patience: Stop when the selection loss has not improved for this many epochs (None: never).
+    Initialization (`z_init`):
+        - `"ags"`: `z_l = init_alpha * m * u_l` (exact AGS edit at epoch 0).
+        - `"lsq"`: AGS unit direction scaled by least-squares incremental projection of
+          the prefix shift, floored at `lsq_min_frac * init_alpha * m` so `z_l` never
+          reverses orientation or vanishes (zero `z_l` kills gate gradients).
+        - `"shift"`: mean incremental prefix shift `mean_t (d_l - d_prev)` per layer.
+
+    Performance options:
+        - `batch_size`: Length-sorted micro-batch size for forward/backward passes.
+        - `cache_targets`: Cache frozen base-model target activations in CPU bf16
+          (`"none"`, `"val"`, or `"all"`), avoiding redundant 30B forward passes across epochs.
     """
 
     k: int | None = 16
@@ -221,6 +224,28 @@ class PSRConfig:
     max_push_frac: float | None = None
     token_scope: str | None = None
     patience: int | None = None
+    objective: str = "mse"
+    lambda_mse: float = 1.0
+    keep_loss_type: str = "activation"
+    batch_size: int = 1
+    cache_targets: str = "val"
+    lr_schedule: str = "constant"
+    lsq_min_frac: float = 0.05
+    attention_only: bool = False
+
+    def __post_init__(self):
+        if self.objective not in ("mse", "ll", "combined", "gate"):
+            raise ValueError(f"unknown objective {self.objective!r}")
+        if self.z_init not in ("ags", "lsq", "shift"):
+            raise ValueError(f"unknown z_init {self.z_init!r}")
+        if self.keep_loss_type not in ("activation", "kl", "both"):
+            raise ValueError(f"unknown keep_loss_type {self.keep_loss_type!r}")
+        if self.cache_targets not in ("none", "val", "all"):
+            raise ValueError(f"unknown cache_targets {self.cache_targets!r}")
+        if self.lr_schedule not in ("constant", "cosine", "linear"):
+            raise ValueError(f"unknown lr_schedule {self.lr_schedule!r}")
+        if self.batch_size < 1:
+            raise ValueError("batch_size must be >= 1")
 
     def to_dict(self) -> dict:
         return asdict(self)

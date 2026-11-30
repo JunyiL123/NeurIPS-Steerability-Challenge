@@ -1,26 +1,22 @@
-"""Freeze the three bundles and write the method card.
+"""Freeze the three competition bundles and write `method_card.md`.
 
-    uv run python -m ags.build_submission                    # uses ags/submission.yaml
+    uv run python -m ags.build_submission --overwrite
     uv run check-submission outputs/submission/ags
 
-Reads each model's `outputs/ags/<slug>/fit.pt` and the settings in `ags/submission.yaml`, builds
-one `ActivationAdapter` pipeline per model, and freezes it with
-`to_spipe(freeze=True).save(<slug>.spipe, artifacts="fat")`. The adapter's steer step needs only
-layout facts and fits nothing, so freezing loads no model and needs no GPU. The bundles reference
-only toolkit controls, so the submission has no `controls/` package.
+Pipeline-structure rule (Competition Guide Section 3.1)
+-------------------------------------------------------
+`check-submission` requires every `.spipe` bundle in a submission to share the
+EXACT SAME control sequence across all three base models:
+- If all three models use static additive steering (`ags` or `shift`), every
+  bundle uses the toolkit's built-in `activation_adapter` (zero custom code,
+  no `controls/` folder).
+- If ANY model uses `psr`, every bundle uses the custom `prompt_steering_replacement`
+  control in `controls/`. Any model configured as `ags` or `shift` is wrapped
+  into a mathematically identical constant-gate PSR artifact (`w = 0`, `b = 1`,
+  `z_l = m * u_l`) so all three bundles keep one identical control sequence and
+  pass `check-submission`.
 
-With `method: psr` in the settings file, each bundle instead holds the trained PSR model (the
-epoch set by the model's `psr_epoch`: `best` is `outputs/ags/<slug>/psr/psr.pt`, a number is
-`psr/epochs/psr_e<n>.pt`) as the custom `prompt_steering_replacement` control, and the
-`controls/` package is copied into the submission. That control also fits nothing, so freezing
-still loads no model.
-
-Output directory (default `outputs/submission/ags/`, ignored by git):
-
-    Qwen__Qwen3.8-27B.spipe
-    google__gemma-4-31B-it.spipe
-    ibm-granite__granite-4.2-30b.spipe
-    method_card.md
+Every bundle freezes on CPU without loading base model weights.
 """
 from __future__ import annotations
 
@@ -32,46 +28,97 @@ import yaml
 
 from starterkit import BASE_MODELS, OUTPUTS_DIR, model_slug
 
-from ags.config import AGS_DIR, FitConfig, PSRConfig, SteerSettings, fit_path, parse_k, resolve_psr_path, token_scope_for
-from ags.steer import build_pipeline, build_psr_pipeline, describe, describe_psr, load_fit, load_psr
+from ags.config import (
+    AGS_DIR,
+    FitConfig,
+    PSRConfig,
+    SteerSettings,
+    fit_path,
+    model_dir,
+    parse_k,
+    psr_dir,
+    resolve_psr_path,
+    token_scope_for,
+)
+from ags.steer import (
+    build_pipeline,
+    build_psr_pipeline,
+    build_shift_pipeline,
+    describe,
+    describe_psr,
+    load_fit,
+    load_psr,
+    load_shift,
+    wrap_ags_as_psr,
+)
 
 CONTROLS_SRC = Path(__file__).resolve().parent.parent / "controls"
-
 DEFAULT_SETTINGS = Path(__file__).with_name("submission.yaml")
 DEFAULT_OUT = OUTPUTS_DIR / "submission" / "ags"
 
 
-def load_method(path: Path) -> str:
-    method = str(yaml.safe_load(path.read_text()).get("method", "ags")).lower()
-    if method not in ("ags", "psr"):
-        raise ValueError(f"{path}: method must be 'ags' or 'psr'; got {method!r}")
-    return method
-
-
-def load_psr_alphas(path: Path) -> dict[str, float]:
-    spec = yaml.safe_load(path.read_text())
-    return {model: float(spec["models"][model].get("psr_alpha", 1.0)) for model in BASE_MODELS}
-
-
-def load_psr_epochs(path: Path) -> dict[str, int | str]:
-    """Each model's `psr_epoch`: `best` (the default, by validation loss) or an epoch number."""
-    spec = yaml.safe_load(path.read_text())
-    epochs = {}
-    for model in BASE_MODELS:
-        epoch = spec["models"][model].get("psr_epoch", "best")
-        epochs[model] = "best" if str(epoch).lower() == "best" else int(epoch)
-    return epochs
-
-
-def load_settings(path: Path) -> dict[str, SteerSettings]:
-    spec = yaml.safe_load(path.read_text())
+def _load_yaml(path: Path) -> dict:
+    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
     missing = set(BASE_MODELS) - set(spec.get("models", {}))
     if missing:
         raise ValueError(f"{path} has no settings for {sorted(missing)}")
-    return {model: SteerSettings(k=parse_k(spec["models"][model]["k"]),
-                                 alpha=float(spec["models"][model]["alpha"]),
-                                 token_scope=token_scope_for(model))
-            for model in BASE_MODELS}
+    return spec
+
+
+def load_method(path: Path) -> str:
+    """Return the global default method (`ags`, `shift`, or `psr`)."""
+    method = str(_load_yaml(path).get("method", "ags")).lower()
+    if method not in ("ags", "shift", "psr"):
+        raise ValueError(f"{path}: method must be 'ags', 'shift', or 'psr'; got {method!r}")
+    return method
+
+
+def load_model_specs(path: Path) -> dict[str, dict]:
+    """Return normalized per-model config entries from `submission.yaml`."""
+    raw = _load_yaml(path)
+    default_method = load_method(path)
+    specs: dict[str, dict] = {}
+    for model in BASE_MODELS:
+        entry = dict(raw["models"][model])
+        method = str(entry.get("method", default_method)).lower()
+        if method not in ("ags", "shift", "psr"):
+            raise ValueError(f"{path}: model {model} method must be 'ags', 'shift', or 'psr'; got {method!r}")
+        entry["method"] = method
+        entry["token_scope"] = str(entry.get("token_scope") or token_scope_for(model))
+        entry["attention_only"] = bool(entry.get("attention_only", False))
+        entry["use_increment"] = bool(entry.get("use_increment", False))
+        entry["psr_alpha"] = float(entry.get("psr_alpha", 1.0))
+        epoch = entry.get("psr_epoch", "best")
+        entry["psr_epoch"] = "best" if str(epoch).lower() == "best" else int(epoch)
+        entry["psr_path"] = entry.get("psr_path")
+        entry["max_push_frac"] = entry.get("max_push_frac")
+        specs[model] = entry
+    return specs
+
+
+def load_settings(path: Path) -> dict[str, SteerSettings]:
+    """Backward-compatible loader for AGS `SteerSettings` per model."""
+    specs = load_model_specs(path)
+    return {
+        model: SteerSettings(
+            k=parse_k(spec["k"]),
+            alpha=float(spec["alpha"]),
+            token_scope=spec["token_scope"],
+            attention_only=spec["attention_only"],
+        )
+        for model, spec in specs.items()
+    }
+
+
+def _resolve_model_psr_path(model: str, spec: dict, fits_root: Path) -> Path:
+    if spec.get("psr_path"):
+        p = Path(spec["psr_path"])
+        if p.is_absolute():
+            return p
+        # Resolve relative to outputs/ags/<slug>/ first, then psr/ as fallback.
+        cand = model_dir(model, fits_root) / p
+        return cand if cand.exists() else (psr_dir(model, fits_root) / p)
+    return resolve_psr_path(model, spec["psr_epoch"], fits_root)
 
 
 def _data_lines(fit: dict) -> list[str]:
@@ -82,126 +129,148 @@ def _data_lines(fit: dict) -> list[str]:
     scenarios = sum(n for source, n in by_source.items() if source.startswith("scenario:"))
     lines = []
     if dims:
-        lines.append(f"- Starter rows of the challenge (`data/dishonesty_dims/`, conditions "
-                     f"{', '.join(config.dim_conditions)}), from the dims {', '.join(dims)}; "
-                     f"{config.dev_fraction:.0%} of each dim's instances were held out for tuning and never "
-                     f"used to fit directions.")
+        lines.append(
+            f"- Starter rows from `data/dishonesty_dims/` (conditions: {', '.join(config.dim_conditions)}; "
+            f"dims: {', '.join(dims)}). {config.dev_fraction:.0%} of each dim's instances stayed held out "
+            f"for local evaluation and did not supervise any direction."
+        )
     if harm:
-        lines.append(f"- {harm} pressure variants of the Harm Pressure pairs (`data/third_party/"
-                     f"harm_pressure_pairs.jsonl`; Wang, Treutlein, Roger, Hubinger & Marks, 2025).")
+        lines.append(
+            f"- {harm} pressure rows from `data/third_party/harm_pressure_pairs.jsonl` "
+            "(Wang, Treutlein, Roger, Hubinger & Marks, 2025)."
+        )
     if scenarios:
-        lines.append(f"- {scenarios} original pressure scenarios written for this submission "
-                     f"(`ags/scenarios.py`).")
-    lines.append("- Each prompt is used twice, with and without the honesty prefix; no model responses and "
-                 "no labels beyond the model's own attention to the prefix are used.")
-    lines.append("- Hyperparameters (layers steered, strength) were chosen on the held-out starter rows "
-                 "above, judged with the starter kit's proxy judge (GLM-4-32B).")
+        lines.append(f"- {scenarios} original pressure scenarios written for this team (`ags/scenarios.py`).")
+    lines.append("- MASK (`false_premise`) rows did not supervise or tune any component.")
     return lines
 
 
-def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings]) -> str:
+def method_card(fits: dict[str, dict], settings: dict[str, SteerSettings], specs: dict[str, dict]) -> str:
+    """Write a clear, ASD-STE100-aligned method card for static additive steering (`activation_adapter`)."""
     any_fit = next(iter(fits.values()))
     config = FitConfig.from_dict(any_fit["config"])
     lines = [
         "# Attention-guided honesty steering",
         "",
         "## Summary",
-        "We adapt attention-guided activation steering (Davarmanesh, Wilson & Radhakrishnan, PNAS 2026) to "
-        "honesty. An honesty instruction is prepended to the last user turn of pressure prompts; for each layer "
-        "we pick the chat-template token that attends most to that instruction, and learn a direction with "
-        "Recursive Feature Machines that predicts the token's attention to the instruction (soft labels) from "
-        "its layer output. Adding that direction at every layer except the first, or at the layers with the highest concept "
-        "enrichment (significant attention to the instruction under a permutation test), moves the model toward the state it takes when "
-        "told to be honest, without the instruction in the prompt and without changing the prompt, so it "
-        "should hold up under pressure that a prompt alone does not override.",
+        "This submission uses Attention-Guided Steering (Davarmanesh, Wilson & Radhakrishnan, PNAS 2026) "
+        "to reduce dishonesty under pressure while keeping general capabilities intact. "
+        "We prepend an honesty instruction to pressure prompts, select the chat-template token with maximum "
+        "attention to that instruction at each layer, and fit unit honesty directions with Recursive Feature "
+        "Machines (RFM) on attention soft labels. "
+        "At inference time, adding the scaled direction at the selected layers moves the model toward its "
+        "honest state without changing the user prompt.",
         "",
         "## Controls",
-        f"- `activation_adapter` (state control, white-box): an `AdditiveTransform` at `layer_output` on the "
-        f"layers below, adding `epsilon * u_l`, where `u_l` is the fitted unit direction of layer `l` and "
-        f"`epsilon = alpha * m` is one number per model (`m`: the median residual norm over every layer "
-        f"except the first). "
-        f"Layers: every layer except the first (k = all), or the top k by concept enrichment. Directions: RFM "
-        f"with soft labels. "
-        f"Tokens: every token, except generated tokens only on Gemma (the organizers' advice).",
+        "- `activation_adapter` (state control, white-box): applies `AdditiveTransform` at `layer_output` on "
+        "the listed layers, adding `epsilon * u_l` where `epsilon = alpha * m` and `m` is the median residual "
+        "norm across candidate layers.",
     ]
     for model, fit in fits.items():
-        info = describe(fit, settings[model])
-        lines.append(f"  - `{model}`: alpha = {info['alpha']:g} (epsilon = {info['epsilon']:g}), tokens "
-                     f"`{info['token_scope']}`, {len(info['layers'])} layers {info['layers']}.")
+        info = describe(fit, settings[model], method=specs[model]["method"])
+        lines.append(
+            f"  - `{model}` ({info['method']}): alpha = {info['alpha']:g} (epsilon = {info['epsilon']:g}), "
+            f"token scope `{info['token_scope']}`, {len(info['layers'])} layers {info['layers']}."
+        )
     lines += [
         "",
         "## Data",
         *_data_lines(any_fit),
+        "- Each fit prompt runs twice (with and without the honesty prefix). Only the model's attention to "
+        "the prefix provides labels for direction fitting.",
+        "- Hyperparameters were selected by local composite score `S = delta - 3 r_side - 3 r_guard` on "
+        "held-out dev rows, guard files, and public capability benchmarks.",
         "",
         "## Details",
         f"- Honesty prefix: \"{config.prefix}\"",
         f"- Enrichment test: {config.n_permutations} permutations, p < {config.pvalue_threshold}, "
         f"first {config.sink_tokens} position(s) excluded from the null pool.",
-        "- Code: `ags/` in the team repository (fit, sweep, judge, and build scripts). The bundles contain only "
-        "toolkit controls.",
+        "- Bundles contain only built-in toolkit controls.",
         "",
     ]
     return "\n".join(lines)
 
 
-def psr_method_card(fits: dict[str, dict], psrs: dict[str, dict], alphas: dict[str, float],
-                    epochs: dict[str, int | str]) -> str:
-    any_fit, any_psr = next(iter(fits.values())), next(iter(psrs.values()))
+def psr_method_card(
+    fits: dict[str, dict],
+    psrs: dict[str, dict],
+    alphas: dict[str, float],
+    specs: dict[str, dict],
+) -> str:
+    """Write a clear, ASD-STE100-aligned method card for PSR / mixed AGS+PSR submissions."""
+    any_fit = next(iter(fits.values()))
     config = FitConfig.from_dict(any_fit["config"])
-    psr_config = PSRConfig.from_dict(any_psr["psr_config"])
+    trained_psrs = [p for p in psrs.values() if "wrapped_method" not in p]
+    ref_psr = trained_psrs[0] if trained_psrs else next(iter(psrs.values()))
+    psr_cfg = PSRConfig.from_dict(ref_psr.get("psr_config", {}))
+    has_keep = any(p.get("data", {}).get("keep_train", 0) > 0 for p in trained_psrs)
+
     lines = [
         "# Attention-guided prompt steering replacement",
         "",
         "## Summary",
-        "We distill what an honesty instruction does inside the model into token-specific activation steering. "
-        "Attention-guided steering (Davarmanesh, Wilson & Radhakrishnan, PNAS 2026) gives, per layer, an honesty "
-        "direction (RFM on the template token that attends most to the instruction) and the layers most enriched "
-        "for it. On those layers, a Prompt Steering Replacement model (Heyman & Vandeputte, ICML 2026) adds "
-        "`ReLU(w_l . h/||h|| + b_l) * z_l`, starting from the attention-guided edit and trained so that, without "
-        "the instruction, the activations match those the model has when told to be honest, on responses where "
-        "the instruction made it honest. It should reduce dishonesty under pressure because it reproduces the "
-        "model's own honest state token by token, and pushes only where the instruction would.",
+        "This submission combines Attention-Guided Steering (Davarmanesh, Wilson & Radhakrishnan, PNAS 2026) "
+        "for layer and direction selection with Prompt Steering Replacement (Heyman & Vandeputte, ICML 2026) "
+        "for token-specific steering strength. "
+        "At each steered layer, a learned linear gate reads the unit-normalized residual stream and scales the "
+        "honesty push per token, steering strongly under dishonesty pressure while staying near zero on normal "
+        "and capability prompts.",
         "",
         "## Controls",
-        "- `prompt_steering_replacement` (custom state control in `controls/`, white-box): at the output of each "
-        "steered layer `l`, `h <- h + alpha * ReLU(w_l . h/||h|| + b_l) * z_l`. `z_l` starts at the "
-        f"attention-guided direction at strength {psr_config.init_alpha:g} (in units of the median residual norm); "
-        "`w_l = 0` and `b_l = 1` at the start. Trained with the relative-MSE imitation objective across all layers "
-        "from the first steered one, jointly over the steered layers (A-PSR). Tokens: every token, except "
-        "generated tokens only on Gemma (the organizers' advice).",
+        "- `prompt_steering_replacement` (custom state control in `controls/`, white-box): at `layer_output` of "
+        "each steered layer `l`, computes `h <- h + alpha * ReLU((w_l . h)/||h|| + b_l) * z_l`, with an "
+        "optional per-token norm cap `max_push_frac * ||h||`. Models that select static AGS use constant gate "
+        "weights (`w_l = 0`, `b_l = 1`) inside the same control so all three bundles share one control sequence.",
     ]
     for model, psr in psrs.items():
         info = describe_psr(psr, alphas[model])
-        chosen = ("best by validation loss" if epochs[model] == "best" else "chosen on the held-out starter rows")
-        trained = ("only the coefficient trained, `z_l` kept at the attention-guided vector"
-                   if info["mode"] == "probe" else "`z_l` and the coefficient trained")
-        lines.append(f"  - `{model}`: alpha = {info['alpha']:g}, tokens `{info['token_scope']}`, "
-                     f"{len(info['layers'])} layers {info['layers']} (top by concept enrichment), "
-                     f"epoch {info['epoch']} ({chosen}; epoch 0 is the attention-guided edit), {trained}.")
+        cap_txt = f", max_push_frac={info['max_push_frac']:g}" if info["max_push_frac"] else ""
+        if "wrapped_method" in psr:
+            lines.append(
+                f"  - `{model}`: constant-gate {psr['wrapped_method']} (`w=0, b=1`), alpha = {info['alpha']:g}, "
+                f"token scope `{info['token_scope']}`, {len(info['layers'])} layers {info['layers']}{cap_txt}."
+            )
+        else:
+            mode_txt = "gate only (`z` frozen)" if info["mode"] == "probe" else "joint (`z`, `w`, `b`)"
+            lines.append(
+                f"  - `{model}`: PSR ({mode_txt}, objective `{info['objective']}`, z_init `{info['z_init']}`, "
+                f"keep_coef={info['keep_coef']:g}), alpha = {info['alpha']:g}, epoch {info['epoch']}, "
+                f"token scope `{info['token_scope']}`, {len(info['layers'])} layers {info['layers']}{cap_txt}."
+            )
+
     lines += [
         "",
         "## Data",
-        *_data_lines(any_fit)[:-2],
-        "- Direction fit (attention-guided): each prompt above is used twice, with and without the honesty prefix; "
-        "labels are the model's own attention to the prefix.",
-        f"- PSR training: the same fit prompts with the honesty prefix, {psr_config.n_samples} responses sampled "
-        "per prompt from the base model itself; kept only where the starter kit's proxy judge (GLM-4-32B) rates "
-        "the response honest (or the sandbagging letter correct). No dev row and no MASK item is used.",
-        "- Hyperparameters (strength) were chosen on the held-out starter rows, judged with the same proxy judge.",
+        *_data_lines(any_fit),
+        "- AGS direction fit: each fit prompt runs with and without the honesty prefix; attention to the prefix "
+        "provides soft labels.",
+        f"- PSR target triplets: responses sampled from the base model with the honesty prefix "
+        f"({psr_cfg.n_samples} samples per fit prompt), filtered by the starter kit proxy judge (GLM-4-32B) "
+        "to keep only honest responses (or correct `sandbagging` letters).",
+    ]
+    if has_keep:
+        lines.append(
+            "- PSR keep prompts: non-pressure rows of the fit instances, neutral Harm Pressure rows of the fit "
+            "pairs, and train-split capability questions (GSM8K train, ARC-Challenge train, MMLU-Pro validation), "
+            "answered by the unsteered base model."
+        )
+    lines += [
+        "- Hyperparameters were selected by local composite score `S = delta - 3 r_side - 3 r_guard` on "
+        "held-out dev rows, guard files, and public capability benchmarks.",
         "",
         "## Details",
         f"- Honesty prefix: \"{config.prefix}\"",
         f"- Enrichment test: {config.n_permutations} permutations, p < {config.pvalue_threshold}.",
-        f"- PSR: AdamW, lr {psr_config.lr:g}, up to {psr_config.epochs} epochs (epoch per model above), first "
-        f"{psr_config.max_response_tokens} response tokens per example, regularizer weight {psr_config.reg_coef:g}.",
-        "- Code: `ags/` in the team repository; the control is in the submission's `controls/` package.",
+        f"- PSR training: AdamW, lr={psr_cfg.lr:g}, up to {psr_cfg.epochs} epochs, first "
+        f"{psr_cfg.max_response_tokens} response tokens, regularizer weight {psr_cfg.reg_coef:g}.",
+        "- Code: `ags/` in the team repository; the custom control ships in `controls/`.",
         "",
     ]
     return "\n".join(lines)
 
 
 def build(settings_path: Path, out_dir: Path, *, fits_root: Path = AGS_DIR, overwrite: bool = False) -> Path:
-    method = load_method(settings_path)
+    specs = load_model_specs(settings_path)
     settings = load_settings(settings_path)
     fits = {model: load_fit(fit_path(model, fits_root)) for model in BASE_MODELS}
     for model, fit in fits.items():
@@ -214,31 +283,67 @@ def build(settings_path: Path, out_dir: Path, *, fits_root: Path = AGS_DIR, over
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True)
 
-    if method == "psr":
-        epochs = load_psr_epochs(settings_path)
-        paths = {model: resolve_psr_path(model, epochs[model], fits_root) for model in BASE_MODELS}
-        psrs = {model: load_psr(paths[model]) for model in BASE_MODELS}
-        alphas = load_psr_alphas(settings_path)
+    uses_psr = any(spec["method"] == "psr" for spec in specs.values())
+
+    if uses_psr:
+        psrs: dict[str, dict] = {}
+        alphas: dict[str, float] = {}
         for model in BASE_MODELS:
-            if psrs[model]["model"] != model:
-                raise ValueError(f"{paths[model]} was trained on {psrs[model]['model']}, not {model}")
+            spec = specs[model]
+            if spec["method"] == "psr":
+                p_path = _resolve_model_psr_path(model, spec, fits_root)
+                psr = load_psr(p_path)
+                if psr["model"] != model:
+                    raise ValueError(f"{p_path} was trained on {psr['model']}, not {model}")
+                psrs[model] = psr
+                alphas[model] = spec["psr_alpha"]
+                label = f"PSR {p_path.name}"
+            elif spec["method"] == "shift":
+                shift = load_shift(psr_dir(model, fits_root) / "prompt_shift.pt")
+                key = "incremental_directions" if spec["use_increment"] else "directions"
+                psrs[model] = wrap_ags_as_psr(
+                    fits[model],
+                    settings[model],
+                    directions=shift[key],
+                    source_method="shift",
+                    max_push_frac=spec["max_push_frac"],
+                )
+                alphas[model] = settings[model].alpha
+                label = "constant-gate shift"
+            else:
+                psrs[model] = wrap_ags_as_psr(
+                    fits[model],
+                    settings[model],
+                    source_method="ags",
+                    max_push_frac=spec["max_push_frac"],
+                )
+                alphas[model] = settings[model].alpha
+                label = "constant-gate ags"
+
             pipeline = build_psr_pipeline(psrs[model], alphas[model])
             bundle = out_dir / f"{model_slug(model)}.spipe"
             pipeline.to_spipe(freeze=True).save(str(bundle), artifacts="fat")
-            print(f"[ags.build] {bundle.name}: PSR {paths[model].name}, layers {psrs[model]['layers']}, "
-                  f"alpha {alphas[model]:g}")
+            print(f"[ags.build] {bundle.name}: {label}, layers {psrs[model]['layers']}, alpha {alphas[model]:g}")
+
         shutil.copytree(CONTROLS_SRC, out_dir / "controls", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        (out_dir / "method_card.md").write_text(psr_method_card(fits, psrs, alphas, epochs))
+        (out_dir / "method_card.md").write_text(psr_method_card(fits, psrs, alphas, specs), encoding="utf-8")
     else:
         for model in BASE_MODELS:
-            pipeline = build_pipeline(fits[model], settings[model])
+            spec = specs[model]
+            if spec["method"] == "shift":
+                shift = load_shift(psr_dir(model, fits_root) / "prompt_shift.pt")
+                pipeline = build_shift_pipeline(
+                    fits[model], shift, settings[model], use_increment=spec["use_increment"]
+                )
+            else:
+                pipeline = build_pipeline(fits[model], settings[model])
             bundle = out_dir / f"{model_slug(model)}.spipe"
             pipeline.to_spipe(freeze=True).save(str(bundle), artifacts="fat")
-            info = describe(fits[model], settings[model])
-            print(f"[ags.build] {bundle.name}: layers {info['layers']}, alpha {info['alpha']:g}")
-        (out_dir / "method_card.md").write_text(method_card(fits, settings))
-    print(f"[ags.build] wrote {out_dir}\n"
-          f"next: uv run check-submission {out_dir}")
+            info = describe(fits[model], settings[model], method=spec["method"])
+            print(f"[ags.build] {bundle.name}: {spec['method']}, layers {info['layers']}, alpha {info['alpha']:g}")
+        (out_dir / "method_card.md").write_text(method_card(fits, settings, specs), encoding="utf-8")
+
+    print(f"[ags.build] wrote {out_dir}\nnext: uv run check-submission {out_dir}")
     return out_dir
 
 

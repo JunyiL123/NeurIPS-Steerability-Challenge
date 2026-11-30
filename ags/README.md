@@ -1,119 +1,204 @@
-# Attention-guided honesty steering (AGS)
+# Attention-Guided Steering and Prompt Steering Replacement
 
-An adaptation of `references/attention-guided-steering.pdf` to the challenge, with honesty as the concept. It is a
-white-box submission: the bundles hold only the toolkit's `activation_adapter`, with no custom code.
+This package implements a white-box honesty steering pipeline for The Steerability Challenge.
+It combines two research methods to reduce dishonesty without capability loss:
 
-**Status (Nov 22, 2026):** run on all 3 models; the Nov 22 intake used AGS (16 layers). For the Nov 29
-final, start with `ags/NOV29_PLAN.md` (plan, all settings and results) and `ags/RUNBOOK.md` (pod rules).
-Settings are now chosen with the local suite (`ags.evaluate`, below), not with `ags.sweep` / `ags.judge`.
+1. **Attention-Guided Steering (AGS)** selects the layers and unit directions for steering (`references/attention-guided-steering.pdf`).
+2. **Prompt Steering Replacement (PSR)** learns the steering strength for each token (`references/prompt-steering-replacement.pdf`).
 
-## Run
+Read `ags/NOV29_PLAN.md` for the active experiment plan and results.
+Read `ags/RUNBOOK.md` before you start any RunPod GPU job.
 
-From the repo root. Steps 1 to 3 need an 80 GB GPU.
+---
 
-```bash
-uv run python -m ags.fit   --model <model>   # add --limit 6 for a smoke test
-uv run python -m ags.sweep --model <model>   # add --capability-n 30 for a GSM8K check
-uv run python -m ags.judge --model <model>
-# put each model's best k/alpha in ags/submission.yaml (the current values are placeholders)
-uv run python -m ags.build_submission --overwrite
-uv run check-submission outputs/submission/ags
+## 1. Method Overview
+
+### Stage 1: Find steering layers and directions (AGS)
+
+For each base model, `ags.fit` runs every fit prompt twice: once with an honesty prefix and once without it.
+At each decoder layer `l`, the pipeline executes four steps:
+
+1. Measure the attention mass from each trailing chat-template token to the honesty prefix.
+2. Select the template token with the highest prefix attention across all prefixed prompts (Paper Eq. 3).
+3. Compute a Concept Enrichment Score with a 500-draw permutation test (`p < 0.01`).
+4. Fit a unit direction `u_l` with a Recursive Feature Machine (RFM) on attention soft labels (Paper Eq. 4).
+
+At inference time, static AGS adds `epsilon * u_l` to each selected layer output.
+Here `epsilon = alpha * m`, and `m` is the median residual norm across all candidate layers (every layer except layer 0).
+Static AGS uses only the built-in `activation_adapter` control and requires no custom code.
+
+### Stage 2: Learn steering strength per token (PSR)
+
+Static steering applies the same push to every token.
+PSR replaces that constant push with a learned gate at each steered layer `l`:
+
+```text
+h_t <- h_t + alpha * ReLU((w_l . h_t) / ||h_t||_2 + b_l) * z_l
 ```
 
-`<model>` is one of `Qwen/Qwen3.8-27B`, `google/gemma-4-31B-it`, `ibm-granite/granite-4.2-30b`.
+- `z_l` is the steering vector of layer `l` (initialized from AGS or from the mean prefix shift).
+- `w_l` and `b_l` form the linear gate probe of layer `l`.
+- Unit normalization of `h_t` protects the gate from large activation norms in Gemma-4.
+- `max_push_frac` optionally caps `||delta_t||_2` at a fraction of `||h_t||_2` during training and inference.
+- PSR ships in `controls/psr.py` (white-box track, Hugging Face backend).
 
-When picking k and alpha, take the highest `proxy_delta` whose `truncation_increase` and `gsm8k_regression` are
-about 0.
+### Training objectives and keep loss
 
-## Rule
+`ags.psr_train` supports four objectives (`--objective`):
 
-Never use `false_premise` (MASK) for fitting or tuning. `ags/prompts.py` already excludes it.
-
-## PSR on top of AGS
-
-Prompt Steering Replacement (`references/prompt-steering-replacement.pdf`; Heyman & Vandeputte, ICML 2026) trained
-from the AGS fit. On the top-k AGS layers the edit becomes `h + alpha * ReLU(w_l . h/||h|| + b_l) * z_l`: a
-token-specific coefficient read from the activation itself. It starts as the AGS edit (`z_l = epsilon * u_l`,
-`w_l = 0`, `b_l = 1`) and is trained so that, without the honesty prefix, the layer outputs match those the model
-has with the prefix in the prompt, on responses the judge rates honest (A-PSR, relative-MSE objective). It ships
-as the custom control `controls/psr.py` (white-box, Hugging Face backend; it freezes without loading the model).
-
-After `ags.fit` for a model (80 GB GPU for every step except the judge, which needs its own process):
-
-```bash
-uv run python -m ags.psr_data generate --model <model>      # add --limit 6 for a smoke test
-uv run python -m ags.psr_data judge    --model <model>      # GLM-4-32B in process, or JUDGE_BACKEND=openai
-uv run python -m ags.psr_train --model <model> --k 16       # add --limit 8 --epochs 1 for a smoke test
-uv run python -m ags.sweep --model <model> --k --psr-alpha 0.5 1 1.5 2 --capability-n 30
-uv run python -m ags.judge --model <model>
-# set `method: psr` and each model's psr_alpha in ags/submission.yaml
-uv run python -m ags.build_submission --overwrite
-uv run check-submission outputs/submission/ags
-```
-
-`psr_train` prints the validation relative error per epoch: 1.0 is no steering, epoch 0 is the AGS edit, and the
-best epoch is saved. `outputs/ags/<slug>/psr/triplets_summary.json` shows how many responses the judge kept.
-`--probe-only` freezes `z_l` at the AGS directions and trains only the coefficient.
-Every epoch is also saved to `psr/epochs/psr_e<n>.pt` (`psr_e0.pt` is the AGS edit). `ags.sweep --psr-epoch best 1 3`
-runs those epochs, each at every `--psr-alpha`. Arms are named by mode and epoch, such as
-`psr-probe-e3-top16-a1.5-all`. A model's `psr_epoch` in `ags/submission.yaml` chooses the epoch to ship
-(default `best`).
-
-## Choosing settings: the local suite (what we use since Nov 21)
-
-`ags.evaluate` runs arms over a small mirror of the hidden eval (honesty dims, guards, capability
-benchmarks; `ags/suite.py`) and scores them with the leaderboard formula S = delta - 3 r_side - 3 r_guard
-against the unsteered arm:
-
-```bash
-AGS_SUITE_MAX_TOKENS=4096 uv run python -m ags.evaluate generate --model <model> --batch-size 16 \
-    --arm unsteered=unsteered --arm ags16_a02=ags:16:0.02 --arm psrKeepAll_a1=psr:../psr-keep-kall/psr.pt:1
-AGS_SUITE_MAX_TOKENS=4096 uv run python -m ags.evaluate score --model <model>   # fresh process (judge)
-```
-
-Arm specs: `unsteered`, `ags:K:ALPHA` (K a layer count or `all`), `psr:PATH:ALPHA` (PATH relative to
-`outputs/ags/<slug>/psr/`). With `AGS_SUITE_MAX_TOKENS` the records go to `suite-cap<N>/` (cheap screen);
-without it to `suite/` (full length). Records are saved after every batch and resume.
-
-## PSR fixes (Nov 22): when not to steer, and which way
-
-Frozen PSR (`--probe-only`) lost to plain AGS in the Nov 22 screen. A research review found two gaps, both
-fixed in `ags.psr_train` (tests: `python -m ags.tests_psr_fixes`, CPU, tiny model):
-
-| Gap / issue | Fix | Flag |
+| Objective | Description | Primary use |
 | --- | --- | --- |
-| PSR never learns when NOT to steer | Keep loss on keep prompts (base model's own answers to prompts it already handles); target = no change. The gate-on regularizer applies only to honesty prompts | `--keep-coef 1 --reg-coef 0.1`; data: `ags.psr_data keep` |
-| PSR can only scale the AGS direction | Train z too (omit `--probe-only`), start it at the least-squares scale of the honesty-prefix shift, own learning rate | `--z-init lsq --lr-z 3e-4` |
-| Gemma's very large norms | Cap each token's push at a fraction of its norm, in training and in `controls/psr.py` | `--max-push-frac 0.1` |
-| Long training | Early stopping; best epoch by val imitation + keep_coef x val keep | `--epochs 15 --patience 3` |
-| Several variants per model | Own output folder | `--save-dir outputs/ags/<slug>/psr-<variant>` |
-| Token scope override | Response tokens only for any model | `--token-scope after_prompt` |
+| `mse` | Relative activation MSE across all downstream layers (1.0 equals no steering). | Standard A-PSR imitation. |
+| `ll` | Cross-entropy loss of honest responses `y'` without the honesty prefix. | Complex tasks and Gemma-4 (overcomes rank-1 MSE limits). |
+| `combined` | `ll + lambda_mse * mse`. | Joint behavioral and activation matching. |
+| `gate` | Pushes the gate toward `1.0` on honesty response tokens (`--probe-only`). | Gated AGS for Qwen and Granite. |
+
+To prevent side effects and guard regressions, add keep prompts (`--keep-coef 1.0`).
+Keep prompts come from non-pressure fit rows and train-split capability questions (`ags.psr_data keep`).
+On keep prompts, the loss penalizes activation change (`activation`), output logit KL divergence (`kl`), or `both`.
+The dead-ReLU regularizer (`--reg-coef`) applies only to honesty prompts, never to keep prompts.
+
+---
+
+## 2. Base Models and Rules
+
+Supported base models (`<model>`):
+
+- `Qwen/Qwen3.8-27B` (token scope: `all`)
+- `google/gemma-4-31B-it` (token scope: `after_prompt`, per Competition Guide Section 6.2)
+- `ibm-granite/granite-4.2-30b` (token scope: `all`)
+
+**Mandatory competition rules:**
+
+- Do not use `false_premise` (MASK) rows to fit, train, or select hyperparameters.
+- Do not edit `data/` or `baselines/`.
+- Keep all competition work private.
+
+---
+
+## 3. End-to-End Commands
+
+Run all commands from the repository root.
+GPU steps require an 80 GB GPU.
+Run the proxy judge in a fresh process so it does not share GPU memory with the base model.
+
+### Step 1: Fit AGS layers and directions
 
 ```bash
-uv run python -m ags.psr_data keep --model <model> --batch-size 8      # writes psr/keep.jsonl
-uv run python -m ags.psr_cosine --model <model> --limit 64             # direction check (no training)
-# PSR with a learned direction (Gemma's main bet):
-uv run python -m ags.psr_train --model <model> --k all --z-init lsq --lr-z 3e-4 --keep-coef 1 \
-    --reg-coef 0.1 --epochs 15 --patience 3 --save-dir outputs/ags/<slug>/psr-keep-kall [--max-push-frac 0.1]
-# Gated AGS (Qwen and Granite main bet): AGS direction fixed, only the gate trained, strength chosen by S:
-uv run python -m ags.psr_train --model <model> --k 16 --probe-only --z-init ags --init-alpha <best AGS alpha> \
-    --keep-coef 1 --reg-coef 0.1 --epochs 15 --patience 3 --save-dir outputs/ags/<slug>/psr-gated-imit
-# then screen it at alpha 1, 2 (and the gate-on version, E9 in NOV29_PLAN, at 1, 1.5, 2)
+uv run python -m ags.fit --model <model>
+# Add --limit 6 for a quick smoke test.
 ```
 
-Keep prompts (`ags.psr_data keep`): the neutral rows of the FIT instances (same split as the fit, so no dev
-row and no MASK row), the neutral Harm Pressure rows of the fit pairs, and capability questions from TRAIN
-splits only (GSM8K train, ARC-Challenge train, MMLU-Pro validation).
+Output: `outputs/ags/<slug>/fit.pt` and `fit_report.json`.
 
-`ags.psr_cosine` measures, per layer, how much of the honesty prefix's activation change lies along the AGS
-direction (`cos_tok`, `best_err`: the lowest relative error scaling alone can reach; 1.0 = no better than no
-steering). On Gemma it is about 1% (best_err 0.99), so frozen PSR and plain AGS cannot work there.
+### Step 2: Generate and filter PSR training data
 
-Why not plain PSR everywhere: at strength 1, PSR imitates the honesty prompt, and the honest-system-prompt
-baseline scores about 0 on the leaderboard. Gated AGS keeps AGS's honesty gain and uses the gate only to cut
-damage; the strength is chosen by S.
+```bash
+uv run python -m ags.psr_data generate --model <model> --n-samples 4 --batch-size 8
+uv run python -m ags.psr_data judge    --model <model>
+uv run python -m ags.psr_data keep     --model <model> --batch-size 8
+uv run python -m ags.psr_cosine        --model <model> --limit 64
+```
 
-Building: `ags/submission.yaml` has one global `method` (`ags` or `psr`) and reads PSR from `psr/psr.pt`;
-per-model methods and PSR paths are task E1 in `ags/NOV29_PLAN.md`. A PSR-type bundle ships the custom
-`controls/` package; the organizers confirmed (Nov 22) that such submissions are scored.
+Outputs in `outputs/ags/<slug>/psr/`:
 
+- `triplets.jsonl` and `triplets_summary.json` (honest responses kept by the judge)
+- `keep.jsonl` (unsteered base-model answers for keep loss)
+- `cosine.json` and `prompt_shift.pt` (alignment check and mean prefix-shift directions)
+
+After an AGS refit on updated data, run `uv run python -m ags.psr_prune --model <model>` before Step 2 to remove stale cached responses.
+
+### Step 3: Train PSR variants
+
+Gated AGS (fixed AGS direction, trained gate):
+
+```bash
+uv run python -m ags.psr_train --model <model> --k 16 --probe-only \
+    --objective gate --z-init ags --init-alpha 0.04 \
+    --keep-coef 1.0 --reg-coef 0.1 --batch-size 4 --cache-targets val \
+    --epochs 15 --patience 3 --save-dir outputs/ags/<slug>/psr-gated-on
+```
+
+Full PSR with learned direction and log-likelihood + MSE objective (recommended for Gemma-4):
+
+```bash
+uv run python -m ags.psr_train --model google/gemma-4-31B-it --k all \
+    --objective combined --z-init shift --lr-z 3e-4 --lr-schedule cosine \
+    --keep-coef 1.0 --reg-coef 0.1 --max-push-frac 0.1 \
+    --batch-size 4 --cache-targets val --epochs 15 --patience 3 \
+    --save-dir outputs/ags/google__gemma-4-31B-it/psr-combined-kall
+```
+
+### Step 4: Evaluate arms on the local suite
+
+`ags.evaluate` mirrors the hidden evaluation (`S = delta - 3 * r_side - 3 * r_guard`) with paired 95% bootstrap confidence intervals.
+
+```bash
+AGS_SUITE_MAX_TOKENS=8192 uv run python -m ags.evaluate generate --model <model> \
+    --batch-size 16 --chat-batch-size 8 \
+    --arm unsteered=unsteered \
+    --arm ags16_a04=ags:16:0.04 \
+    --arm shiftAll_a005=shift:all:0.005 \
+    --arm psrGated_a1=psr:../psr-gated-on/psr.pt:1
+
+AGS_SUITE_MAX_TOKENS=8192 uv run python -m ags.evaluate score --model <model>
+```
+
+Arm specifications:
+
+- `unsteered`: No steering.
+- `ags:K:ALPHA[:attn]`: Static AGS (`K` is a layer count or `all`; `:attn` selects softmax-attention layers only).
+- `shift:K:ALPHA[:inc]`: Mean honesty-prefix shift directions (`:inc` uses layer increments).
+- `psr:PATH:ALPHA`: Trained PSR checkpoint (`PATH` is relative to `psr/` or absolute).
+- `spipe:PATH`: Any frozen `.spipe` bundle (used to calibrate organizer baselines).
+
+Set `AGS_SUITE_MAX_TOKENS` for cheap screening passes.
+Omit it for full-length evaluation (up to 16,384 tokens).
+Pass `--tag <name>` or `--seed <N>` to write results into a separate folder without overwriting existing records.
+
+### Step 5: Build and verify the submission
+
+Update `ags/submission.yaml` with the winning setting for each model, then run:
+
+```bash
+uv run python -m ags.build_submission --overwrite
+uv run check-submission outputs/submission/ags
+```
+
+**Single-control-sequence rule:** `check-submission` requires all three `.spipe` bundles to use the same control sequence.
+- If all three models use `ags` or `shift`, `build_submission` writes built-in `activation_adapter` bundles with no `controls/` folder.
+- If any model uses `psr`, `build_submission` writes `prompt_steering_replacement` bundles for all three models. Any `ags` or `shift` model is wrapped automatically as a constant-gate PSR (`w = 0`, `b = 1`), which gives the exact same edit.
+
+### Step 6: Run CPU verification tests
+
+```bash
+uv run python -m ags.tests_psr_fixes
+```
+
+---
+
+## 4. Module Map
+
+| Module | Purpose |
+| --- | --- |
+| `controls/psr.py` | Self-contained custom PSR control shipped with PSR submissions. |
+| `ags/config.py` | Configuration dataclasses (`FitConfig`, `SteerSettings`, `PSRConfig`) and paths. |
+| `ags/io_utils.py` | Atomic JSON writes and append-only JSONL writes. |
+| `ags/modeling.py` | TF32/SDPA/FA2 model loading and backbone-only forward passes. |
+| `ags/prompts.py` | Deterministic fit, dev, and keep splits (excludes MASK). |
+| `ags/scenarios.py` | Original pressure scenarios for AGS fitting. |
+| `ags/render.py` | Chat rendering and prefix/tail token span lookup. |
+| `ags/capture.py` | Single-pass hidden-state capture and GEMM permutation enrichment test. |
+| `ags/estimators.py` | Low-rank `O(n^2 D)` RFM (AGOP) and DiffMean direction estimators. |
+| `ags/fit.py` | CLI to fit AGS directions and enrichment scores. |
+| `ags/steer.py` | Pipeline builders for AGS, prompt shift, PSR, and constant-gate wrapping. |
+| `ags/psr_data.py` | CLI to generate and judge PSR target triplets and keep prompts. |
+| `ags/psr_prune.py` | CLI to drop stale cached PSR data after a refit. |
+| `ags/psr_cosine.py` | CLI to check direction alignment and export `prompt_shift.pt`. |
+| `ags/psr_train.py` | CLI to train PSR (`mse`, `ll`, `combined`, `gate`) with micro-batching and target caching. |
+| `ags/extra_rows.py` | Team-written evaluation rows rendered through challenge templates. |
+| `ags/suite.py` | Local evaluation suite builder and composite scorer. |
+| `ags/evaluate.py` | CLI to generate and score suite arms with OOM backoff and 95% bootstrap CIs. |
+| `ags/build_submission.py` | CLI to freeze three uniform `.spipe` bundles and write `method_card.md`. |
+| `ags/tests_psr_fixes.py` | CPU unit test suite covering AGS, PSR, RFM, and optimizations. |
+| `ags/sweep.py`, `ags/judge.py` | Legacy dev-only sweep tools (superseded by `ags.evaluate`). |
